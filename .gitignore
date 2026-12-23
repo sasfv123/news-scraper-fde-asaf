@@ -1,0 +1,16 @@
+# Virtual environment (installed tools, rebuilt from requirements.txt)
+.venv/
+
+# Secrets: real keys live only on this computer
+.env
+
+# Local database and data files
+data/
+*.db
+
+# Python cache files
+__pycache__/
+*.pyc
+
+# Local editor/tool settings
+.claude/

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}חיפוש · תקציר חדשות{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>על מה תרצו לקרוא?</h1>
+  <form method="post" id="search-form" class="search-row">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input name="topic" value="{{ topic or '' }}" placeholder="שאלה או נושא חופשי, למשל: מה קורה ביחסים בין ישראל לאיראן?" required maxlength="200" aria-label="נושא לחיפוש">
+    <button type="submit" id="search-button">סכמו לי</button>
+  </form>
+  <p class="muted" id="wait-note" hidden>מחפשים במאגר ומסכמים... זה יכול לקחת כמה שניות.</p>
+  {% if archive %}
+    <p class="status-line">
+      במאגר {{ archive.article_count }} כתבות מ-{{ archive.category_count }} מדורים של כאן חדשות, מ-{{ archive_days }} הימים האחרונים.
+      {% if archive.last_success %}עודכן לאחרונה: {{ archive.last_success|israel_time }}.{% else %}העדכון הראשון עדיין בתהליך.{% endif %}
+    </p>
+  {% endif %}
+</section>
+
+{% if archive and archive.last_status == 'blocked' %}
+  <div class="alert alert-warning" role="status">
+    לא הצלחנו להתחבר לאתר כאן חדשות בסבב העדכון האחרון.
+    {% if archive.last_success %}התוצאות מבוססות על כתבות שנשמרו עד {{ archive.last_success|israel_time }}.{% endif %}
+    האפליקציה תנסה שוב אוטומטית.
+  </div>
+{% endif %}
+
+{% if error %}
+  <div class="alert alert-error" role="alert">{{ error }}</div>
+{% endif %}
+
+{% if summary %}
+<section class="card">
+  <h2>סיכום: {{ topic }}</h2>
+  <p class="summary">{{ summary.summary }}</p>
+  {% if summary.key_points %}
+    <h3>נקודות מרכזיות</h3>
+    <ul class="points">
+      {% for point in summary.key_points %}
+        <li>{{ point.text }}
+          {% for n in point.sources %}<a class="source" href="#article-{{ n }}">[{{ n }}]</a>{% endfor %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if articles %}
+<section class="card">
+  <h2>הכתבות ({{ articles|length }})</h2>
+  <ol class="articles">
+    {% for article in articles %}
+      <li id="article-{{ loop.index }}">
+        <div class="article-meta">
+          {% if article.category_name %}<span class="badge">{{ article.category_name }}</span>{% endif %}
+          {% if article.published %}<span class="muted date">{{ article.published|israel_time }}</span>{% endif %}
+          {% if article.author %}<span class="muted">· {{ article.author }}</span>{% endif %}
+        </div>
+        <a class="article-title" href="{{ article.url }}" target="_blank" rel="noopener">{{ article.title }}</a>
+        {% if article.subtitle %}<p class="subtitle">{{ article.subtitle }}</p>{% endif %}
+      </li>
+    {% endfor %}
+  </ol>
+</section>
+{% endif %}
+
+<script>
+  // Show a "please wait" note and prevent double clicks while the search runs.
+  document.getElementById("search-form").addEventListener("submit", function () {
+    document.getElementById("search-button").disabled = true;
+    document.getElementById("wait-note").hidden = false;
+  });
+</script>
+{% endblock %}
