@@ -27,7 +27,7 @@ git clone https://github.com/sasfv123/news-scraper-fde-asaf.git
 cd news-scraper-fde-asaf
 ```
 
-(Or download the repository as a ZIP from GitHub and unzip it.) The repository is private: you need an invitation from its owner to see it.
+(Or download the repository as a ZIP from GitHub and unzip it.)
 
 ### 2. Create a virtual environment and install the packages
 
