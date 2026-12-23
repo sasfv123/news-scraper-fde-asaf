@@ -27,5 +27,7 @@ NEWS_DATABASE_PATH = os.getenv("NEWS_DATABASE_PATH", str(BASE_DIR / "data" / "ne
 # How many of the best-matching articles are shown and sent to the AI.
 
 # Background collector: seconds between requests to Kan, and whether it runs with the app.
-SCRAPE_DELAY_SECONDS = float(os.getenv("SCRAPE_DELAY_SECONDS", "8"))
+SCRAPE_DELAY_SECONDS = float(os.getenv("SCRAPE_DELAY_SECONDS", "15"))
 COLLECTOR_ENABLED = os.getenv("COLLECTOR_ENABLED", "true").lower() == "true"
+# News sites to collect from, comma separated. Kan is the main source; ynet fills gaps.
+NEWS_SOURCES = [s.strip() for s in os.getenv("NEWS_SOURCES", "kan,ynet").split(",") if s.strip()]

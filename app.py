@@ -1,14 +1,18 @@
 """The web application: pages for register / login / logout and the topic search.
 
 Flow of a search:
-  (in the background, collector.py keeps data/news.db filled with the last 7 days of Kan articles)
-  user types a topic name ("ביטחון") -> the section's newest articles -> Gemini picks 5 and summarizes them
-  user types a free question -> the 4 best articles containing all its keywords -> Gemini summarizes them
+  (in the background, collector.py keeps data/news.db filled with the last 7 days of news from
+   Kan, the main source, and ynet, which fills gaps)
+  user types a topic name ("ביטחון") -> the section's newest articles, Kan first -> Gemini picks 5
+      (Kan first; ynet only to fill gaps) and summarizes them
+  user types a free question -> articles containing all its keywords, Kan first -> the best 4 are summarized
+  In both modes a ynet article about the same event as a Kan article is dropped: Kan's is kept.
   -> page shows one continuous summary, a short "assessment only" analysis, and the summarized articles.
 
 Run:  .venv\\Scripts\\python.exe app.py   then open http://127.0.0.1:5000
 """
 import logging
+import re
 import secrets
 from datetime import datetime
 from functools import wraps
@@ -19,8 +23,9 @@ from flask import Flask, abort, flash, redirect, render_template, request, sessi
 import collector
 import config
 import db
-from news_store import ARCHIVE_DAYS, NewsStore, category_label, detect_category
-from scrapers.kan import Article, KanScraper
+from news_store import ARCHIVE_DAYS, HEBREW_PREFIXES, STOPWORDS, NewsStore, category_label, detect_category
+from scrapers.common import PRIMARY_SOURCE, Article, source_name
+from scrapers.sources import SCRAPERS
 from summarizer import CATEGORY_FOCUS, Summarizer, SummaryError
 
 log = logging.getLogger(__name__)
@@ -40,7 +45,8 @@ def create_app(overrides=None):
         SESSION_COOKIE_HTTPONLY=True,   # page scripts cannot read the login cookie
         SESSION_COOKIE_SAMESITE="Lax",  # other sites cannot send forms with it
         # Factories make it easy to swap in fake versions in tests.
-        SCRAPER_FACTORY=lambda: KanScraper(delay=config.SCRAPE_DELAY_SECONDS),
+        SCRAPER_FACTORIES={source: (lambda cls=SCRAPERS[source]: cls(delay=config.SCRAPE_DELAY_SECONDS))
+                           for source in config.NEWS_SOURCES if source in SCRAPERS},
         SUMMARIZER_FACTORY=lambda: Summarizer(
             config.GEMINI_API_KEY, config.GEMINI_MODEL,
             fallback_model=config.GEMINI_FALLBACK_MODEL, timeout_seconds=config.AI_TIMEOUT_SECONDS,
@@ -56,7 +62,7 @@ def create_app(overrides=None):
     db.init_db(app.config["DATABASE_PATH"])
     app.config["NEWS_STORE"] = NewsStore(app.config["NEWS_DATABASE_PATH"])
     if app.config["COLLECTOR_ENABLED"] and not app.config.get("TESTING"):
-        collector.start_background(app.config["NEWS_STORE"], app.config["SCRAPER_FACTORY"])
+        collector.start_background(app.config["NEWS_STORE"], app.config["SCRAPER_FACTORIES"])
     register_routes(app)
     return app
 
@@ -99,14 +105,55 @@ def israel_time(value):
 
 
 QUESTION_ARTICLES = 4     # free question: summarize the 4 best articles with all the keywords
+QUESTION_CANDIDATES = 20  # ...looked for among this many matches (Kan first)
 CATEGORY_ARTICLES = 5     # category: the AI picks 5 articles (from their titles)...
-CATEGORY_CANDIDATES = 25  # ...out of the section's 25 newest, then summarizes only those 5
+PRIMARY_CANDIDATES = 20   # ...out of the section's 20 newest Kan articles
+OTHER_CANDIDATES = 10     # ...and 10 newest from other sites (used only to fill gaps)
 
 
 def to_article(row):
     return Article(url=row["url"], title=row["title"], published=row["published_local"] or row["published_at"],
                    text=row["text"], subtitle=row["subtitle"], category=row["category"],
-                   category_name=row["category_name"], author=row["author"], image_url=row["image_url"])
+                   category_name=row["category_name"], author=row["author"], image_url=row["image_url"],
+                   source=row.get("source") or PRIMARY_SOURCE)
+
+
+def primary_first(rows):
+    """Kan articles first (keeping their order), then the other sites'."""
+    return sorted(rows, key=lambda row: (row.get("source") or PRIMARY_SOURCE) != PRIMARY_SOURCE)
+
+
+def title_words(title):
+    """Meaningful words of a headline, also without a glued prefix letter (לאיראן -> איראן)."""
+    words = set()
+    for word in re.findall(r"[\w\"'״׳]+", title or ""):
+        word = word.strip("\"'״׳")
+        if len(word) < 3 or word in STOPWORDS:
+            continue
+        words.add(word)
+        if len(word) >= 4 and word[0] in HEBREW_PREFIXES:
+            words.add(word[1:])
+    return words
+
+
+def same_event(title_a, title_b):
+    """A rough check that two headlines report the same event: they share at least 3 meaningful
+    words, and at least half of the shorter headline's words."""
+    a, b = title_words(title_a), title_words(title_b)
+    shared = len(a & b)
+    return shared >= 3 and shared >= 0.5 * min(len(a), len(b))
+
+
+def drop_same_event(rows):
+    """Drop another site's article when an article already kept reports the same event.
+    Rows must be Kan first, so Kan's article is the one that stays."""
+    kept = []
+    for row in rows:
+        is_primary = (row.get("source") or PRIMARY_SOURCE) == PRIMARY_SOURCE
+        if not is_primary and any(same_event(row["title"], other["title"]) for other in kept):
+            continue
+        kept.append(row)
+    return kept
 
 
 def run_search(app, topic):
@@ -119,7 +166,7 @@ def run_search(app, topic):
     status = store.status()
     if status["article_count"] == 0:
         if status["last_status"] == "blocked":
-            result["error"] = ("לא הצלחנו להתחבר לאתר החדשות (כאן חדשות), ומאגר הכתבות עדיין ריק. "
+            result["error"] = ("לא הצלחנו להתחבר לאתרי החדשות, ומאגר הכתבות עדיין ריק. "
                                "האפליקציה תנסה שוב אוטומטית בעוד זמן מה.")
         else:
             result["error"] = "מאגר הכתבות עדיין נבנה: האפליקציה אוספת כתבות ברקע. נסו שוב בעוד כמה דקות."
@@ -127,8 +174,12 @@ def run_search(app, topic):
 
     category = detect_category(topic)
     if category:
-        # Category mode: the section's newest articles; the AI chooses the most interesting ones.
-        rows = store.latest_in_category(category, limit=CATEGORY_CANDIDATES)
+        # Category mode: the section's newest articles (Kan first, other sites to fill gaps);
+        # the AI chooses the most interesting ones.
+        newest = store.latest_in_category(category, limit=200)
+        primary = [r for r in newest if (r.get("source") or PRIMARY_SOURCE) == PRIMARY_SOURCE]
+        others = [r for r in newest if (r.get("source") or PRIMARY_SOURCE) != PRIMARY_SOURCE]
+        rows = drop_same_event(primary[:PRIMARY_CANDIDATES] + others[:OTHER_CANDIDATES])
         name = (rows[0]["category_name"] if rows else "") or category_label(category)
         result.update(mode="category", category_name=name)
         if not rows:
@@ -144,8 +195,9 @@ def run_search(app, topic):
             return chosen, summarizer.summarize(topic, chosen, category_name=name, focus=focus)
         fallback_articles = candidates[:CATEGORY_ARTICLES]
     else:
-        # Free question: only articles that contain all the keywords; the 4 best are summarized.
-        rows = store.search(topic, limit=QUESTION_ARTICLES)
+        # Free question: only articles that contain all the keywords; the 4 best are summarized,
+        # Kan's first, and another site's article about the same event as a Kan article is dropped.
+        rows = drop_same_event(primary_first(store.search(topic, limit=QUESTION_CANDIDATES)))[:QUESTION_ARTICLES]
         if not rows:
             result["error"] = (f"לא נמצאו כתבות שמכילות את כל מילות החיפוש ב-{ARCHIVE_DAYS} הימים האחרונים. "
                                "נסו לנסח אחרת, למשל עם פחות מילים או מילים כלליות יותר.")
@@ -173,6 +225,7 @@ def run_search(app, topic):
 def register_routes(app):
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.filters["israel_time"] = israel_time
+    app.jinja_env.globals["source_name"] = source_name
 
     @app.context_processor
     def archive_status():

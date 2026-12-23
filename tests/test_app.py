@@ -151,13 +151,13 @@ class TestSearch(AppTestCase):
         self.store.prune(days=-1)  # empty the archive
         run = self.store.start_run()
         self.store.finish_run(run, "blocked", 0, "HTTP 403")
-        self.assertIn("לא הצלחנו להתחבר לאתר החדשות", self.search().get_data(as_text=True))
+        self.assertIn("לא הצלחנו להתחבר לאתרי החדשות", self.search().get_data(as_text=True))
 
     def test_block_with_saved_articles_shows_warning_but_still_works(self):
         run = self.store.start_run()
         self.store.finish_run(run, "blocked", 0, "HTTP 403")
         html = self.search("איראן").get_data(as_text=True)
-        self.assertIn("לא הצלחנו להתחבר לאתר כאן חדשות בסבב העדכון האחרון", html)
+        self.assertIn("לא הצלחנו להתחבר לכאן חדשות בסבב העדכון האחרון", html)
         self.assertIn("זה הסיכום", html)
 
     def test_ai_failure_message_still_shows_articles(self):
@@ -184,7 +184,7 @@ class TestSearch(AppTestCase):
         html = self.search("ביטחון").get_data(as_text=True)
         choose, summarize = FakeSummarizer.calls
         self.assertEqual(choose["category_name"], "צבא וביטחון")
-        self.assertEqual(len(choose["articles"]), 25)              # step 1 sees the section's 25 newest...
+        self.assertEqual(len(choose["articles"]), 20)              # step 1 sees the section's 20 newest...
         self.assertIn("enemies", choose["focus"])                  # with the security focus...
         self.assertEqual(choose["focus"], summarize["focus"])
         self.assertEqual(choose["articles"][0].title, "ידיעה ביטחונית 2")
@@ -216,6 +216,62 @@ class TestSearch(AppTestCase):
         html = self.search(topic="<script>alert(1)</script>").get_data(as_text=True)
         self.assertNotIn("<script>alert(1)</script>", html)
 
+
+
+def other_site(n, title, category="defense", hours=1):
+    published = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    return Article(url=f"https://www.ynet.co.il/news/article/y{n}", title=title, text="טקסט מ-ynet על איראן",
+                   category=category, category_name="צבא וביטחון", published=published, source="ynet")
+
+
+def kan_article(n, title, category="defense", hours=2):
+    published = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="seconds")
+    return Article(url=f"https://www.kan.org.il/content/kan-news/{category}/{n}/", title=title,
+                   text="טקסט מכאן על איראן", category=category, category_name="צבא וביטחון", published=published)
+
+
+class TestKanFirst(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        self.register()
+        self.login()
+
+    def test_category_candidates_are_kan_first_and_same_event_from_ynet_is_dropped(self):
+        # ynet's articles are newer, but Kan's come first; ynet's copy of Kan's event is dropped.
+        self.store.save_article(kan_article(1, "צה\"ל תקף מטרות של חיזבאללה בדרום לבנון"))
+        self.store.save_article(kan_article(2, "הרמטכ\"ל ביקר בבסיס חיל האוויר"))
+        self.store.save_article(other_site(1, "צה\"ל תקף מטרות חיזבאללה בדרום לבנון הלילה"))
+        self.store.save_article(other_site(2, "תרגיל גדול של פיקוד העורף בצפון"))
+        self.search("ביטחון")
+        titles = [a.title for a in FakeSummarizer.calls[0]["articles"]]
+        self.assertEqual(titles, ["הרמטכ\"ל ביקר בבסיס חיל האוויר", "צה\"ל תקף מטרות של חיזבאללה בדרום לבנון",
+                                  "תרגיל גדול של פיקוד העורף בצפון"])
+        self.assertEqual([a.source for a in FakeSummarizer.calls[0]["articles"]], ["kan", "kan", "ynet"])
+
+    def test_free_question_puts_kan_articles_first(self):
+        for n, title in enumerate(["שיחות הגרעין עם איראן נתקעו", "סנקציות חדשות נגד טהרן",
+                                   "מטוס נוסעים נחת בשלום"], start=1):
+            self.store.save_article(other_site(n, title, hours=n))
+        self.store.save_article(kan_article(9, "ידיעה מכאן על איראן", hours=30))
+        self.search("איראן")
+        articles = FakeSummarizer.calls[0]["articles"]
+        self.assertEqual(len(articles), 4)
+        self.assertEqual(articles[0].source, "kan")
+
+    def test_site_name_is_shown_next_to_each_article(self):
+        self.store.save_article(other_site(1, "ידיעה על איראן מ-ynet"))
+        self.store.save_article(kan_article(2, "שיחות הגרעין נתקעו"))
+        html = self.search("איראן").get_data(as_text=True)
+        self.assertIn('<span class="badge badge-source">ynet</span>', html)
+        self.assertIn('<span class="badge badge-source">כאן חדשות</span>', html)
+
+
+class TestSameEvent(unittest.TestCase):
+    def test_similar_headlines_are_the_same_event(self):
+        from app import same_event
+        self.assertTrue(same_event("צה\"ל תקף מטרות של חיזבאללה בדרום לבנון",
+                                   "צה\"ל תקף מטרות חיזבאללה בדרום לבנון הלילה"))
+        self.assertFalse(same_event("צה\"ל תקף בדרום לבנון", "מכבי חיפה ניצחה בליגה"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from collector import Collector
+import collector
+from collector import Collector, first_wait
 from news_store import NewsStore
 from scrapers.kan import Article, PageNotFoundError, SiteUnavailableError
 
@@ -112,5 +113,70 @@ class TestCollector(unittest.TestCase):
         self.assertEqual((status["article_count"], status["last_status"]), (1, "blocked"))
 
 
+
+class TestSeveralSites(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = NewsStore(str(Path(self.tmp.name) / "news.db"))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_rounds_are_recorded_per_site_and_block_waits_only_that_site(self):
+        ynet_url = "https://www.ynet.co.il/news/article/a1"
+        ynet = FakeScraper({"politic": "פוליטי"}, {"politic": [ynet_url]},
+                           {ynet_url: Article(url=ynet_url, title="כותרת", text="טקסט",
+                                              published=iso_days_ago(1), source="ynet")})
+        ynet.SOURCE = "ynet"
+        kan = FakeScraper({"politic": "פוליטי"}, {"politic": [url(1)]}, {}, block_on=url(1))
+        self.assertEqual(Collector(self.store, ynet).run_once(), "ok")
+        self.assertEqual(Collector(self.store, kan).run_once(), "blocked")
+        self.assertEqual(self.store.last_round("ynet")[0], "ok")
+        self.assertGreater(first_wait(self.store, source="kan"), collector.ROUND_INTERVAL_SECONDS)
+        self.assertLessEqual(first_wait(self.store, source="ynet"), collector.ROUND_INTERVAL_SECONDS)
+        with self.store._connect() as conn:
+            row = conn.execute("SELECT source, category, category_name FROM articles").fetchone()
+        # The article had no section of its own: it gets the section page it was listed on.
+        self.assertEqual(tuple(row), ("ynet", "politic", "פוליטי"))
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFirstWait(unittest.TestCase):
+    """After a restart, the collector waits according to the last round saved in the database."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = NewsStore(Path(self.tmp.name) / "news.db")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def finished(self, status):
+        run = self.store.start_run()
+        self.store.finish_run(run, status, 0)
+        return self.store.last_round()[1]
+
+    def test_no_history_starts_at_once(self):
+        self.assertEqual(first_wait(self.store), 0)
+
+    def test_recent_block_waits_for_the_rest_of_the_long_pause(self):
+        end = self.finished("blocked")
+        wait = first_wait(self.store, now=end + timedelta(minutes=10))
+        self.assertAlmostEqual(wait, collector.BLOCKED_PAUSE_SECONDS - 600, delta=1)
+
+    def test_recent_good_round_waits_for_the_normal_pause(self):
+        end = self.finished("ok")
+        wait = first_wait(self.store, now=end + timedelta(minutes=5))
+        self.assertAlmostEqual(wait, collector.ROUND_INTERVAL_SECONDS - 300, delta=1)
+
+    def test_old_block_starts_at_once(self):
+        end = self.finished("blocked")
+        self.assertEqual(first_wait(self.store, now=end + timedelta(hours=2)), 0)
+
+    def test_interrupted_round_is_ignored(self):
+        end = self.finished("blocked")
+        self.finished("error")  # e.g. the app was stopped mid-round
+        wait = first_wait(self.store, now=end + timedelta(minutes=1))
+        self.assertGreater(wait, 0)

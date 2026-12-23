@@ -13,79 +13,25 @@ fast bursts of requests, so we wait several seconds between requests and stop wh
 from html import unescape
 import json
 import re
-import time
-from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
-import requests
 from bs4 import BeautifulSoup
 
+# Shared pieces, also imported from here by older code and tests.
+from scrapers.common import (DEFAULT_DELAY_SECONDS, HEBREW, TIMEOUT_SECONDS, USER_AGENT,  # noqa: F401
+                             Article, PageNotFoundError, PoliteScraper, SiteUnavailableError, clean)
+
 BASE_URL = "https://www.kan.org.il/content/kan-news/"
-USER_AGENT = "Mozilla/5.0 (compatible; NewsSummaryStudentProject/0.1)"
-TIMEOUT_SECONDS = 20
-DEFAULT_DELAY_SECONDS = 5.0
 
 # Used if the home page cannot be read; discover_sections() normally finds the full list.
 DEFAULT_SECTIONS = {"politic": "פוליטי", "defense": "ביטחוני", "sport": "ספורט"}
 
 ARTICLE_LINK = re.compile(r"^https://www\.kan\.org\.il/content/kan-news/([a-z\-]+)/(\d+)/?$")
 SECTION_LINK = re.compile(r"^https://www\.kan\.org\.il/content/kan-news/([a-z\-]+)/?$")
-HEBREW = re.compile(r"[\u0590-\u05FF]")
 
 
-class SiteUnavailableError(Exception):
-    """The site could not be reached, or refused us (for example Cloudflare's 403 block)."""
-
-    def __init__(self, message, status_code=None):
-        super().__init__(message)
-        self.status_code = status_code
-
-
-class PageNotFoundError(SiteUnavailableError):
-    """One page is missing (404). The site itself works, so the collector just skips it."""
-
-
-@dataclass
-class Article:
-    url: str
-    title: str
-    published: str = ""        # as written on the site, e.g. 2026-12-21T19:30:00+02:00
-    text: str = ""
-    subtitle: str = ""
-    category: str = ""         # section in the URL, e.g. "politic"
-    category_name: str = ""    # section's Hebrew name, e.g. "פוליטי"
-    author: str = ""
-    image_url: str = ""
-
-
-def clean(text):
-    return " ".join((text or "").split())
-
-
-class KanScraper:
-    def __init__(self, session=None, delay=DEFAULT_DELAY_SECONDS):
-        self.session = session or requests.Session()
-        self.session.headers["User-Agent"] = USER_AGENT
-        self.delay = delay
-        self._last_request = 0.0
-
-    # ---------- low level ----------
-
-    def _get(self, url):
-        """Download a page politely: never faster than one request every `delay` seconds."""
-        wait = self.delay - (time.monotonic() - self._last_request)
-        if wait > 0:
-            time.sleep(wait)
-        self._last_request = time.monotonic()
-        try:
-            response = self.session.get(url, timeout=TIMEOUT_SECONDS)
-        except requests.RequestException as exc:
-            raise SiteUnavailableError(f"Could not reach {url}: {exc}") from exc
-        if response.status_code == 404:
-            raise PageNotFoundError(f"{url} was not found", 404)
-        if response.status_code != 200:
-            raise SiteUnavailableError(f"{url} answered with HTTP {response.status_code}", response.status_code)
-        return response.content
+class KanScraper(PoliteScraper):
+    SOURCE = "kan"
 
     # ---------- recipe 1: sections ----------
 
@@ -204,6 +150,7 @@ class KanScraper:
             category_name=category_name,
             author=clean(author) if isinstance(author, str) else "",
             image_url=image if isinstance(image, str) and urlparse(image).scheme == "https" else "",
+            source="kan",
         )
 
     def fetch_article(self, url):

@@ -47,8 +47,8 @@ class TestSummarizer(unittest.TestCase):
 
     def test_prompt_contains_numbered_articles(self):
         prompt = build_prompt("פוליטיקה", ARTICLES)
-        self.assertIn("[1] Title: כותרת ראשונה", prompt)
-        self.assertIn("[2] Title: כותרת שנייה", prompt)
+        self.assertIn("[1] Site: כאן חדשות\nTitle: כותרת ראשונה", prompt)
+        self.assertIn("[2] Site: כאן חדשות\nTitle: כותרת שנייה", prompt)
         self.assertIn("טקסט שני", prompt)
 
     def test_answer_is_cleaned_and_checked(self):
@@ -301,6 +301,18 @@ class TestSummarizer(unittest.TestCase):
         with self.assertRaises(SummaryError):
             Summarizer(api_key="", model="m")
 
+
+
+class TestSources(unittest.TestCase):
+    def test_choose_prompt_and_rules_name_the_site(self):
+        from scrapers.common import Article
+        from summarizer import CHOOSE_INSTRUCTION, QUESTION_INSTRUCTION, build_choose_prompt
+        articles = [Article(url="u1", title="כותרת", source="ynet"), Article(url="u2", title="כותרת 2")]
+        prompt = build_choose_prompt("ביטחון", articles)
+        self.assertIn("[1] ynet |", prompt)
+        self.assertIn("[2] כאן חדשות |", prompt)
+        self.assertIn("choose Kan articles first", CHOOSE_INSTRUCTION)
+        self.assertIn("use only the Kan article", QUESTION_INSTRUCTION)
 
 if __name__ == "__main__":
     unittest.main()

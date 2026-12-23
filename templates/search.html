@@ -11,15 +11,15 @@
   <p class="muted" id="wait-note" hidden>מחפשים במאגר ומסכמים... זה יכול לקחת כמה שניות.</p>
   {% if archive %}
     <p class="status-line">
-      במאגר {{ archive.article_count }} כתבות מ-{{ archive.category_count }} מדורים של כאן חדשות, מ-{{ archive_days }} הימים האחרונים.
+      במאגר {{ archive.article_count }} כתבות מ-{{ archive.category_count }} מדורים{% if archive.sources %} ({% for s in archive.sources %}{{ source_name(s) }}{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}, מ-{{ archive_days }} הימים האחרונים.
       {% if archive.last_success %}עודכן לאחרונה: {{ archive.last_success|israel_time }}.{% else %}העדכון הראשון עדיין בתהליך.{% endif %}
     </p>
   {% endif %}
 </section>
 
-{% if archive and archive.last_status == 'blocked' %}
+{% if archive and archive.blocked_sources %}
   <div class="alert alert-warning" role="status">
-    לא הצלחנו להתחבר לאתר כאן חדשות בסבב העדכון האחרון.
+    לא הצלחנו להתחבר ל{% for s in archive.blocked_sources %}{{ source_name(s) }}{% if not loop.last %} ול{% endif %}{% endfor %} בסבב העדכון האחרון.
     {% if archive.last_success %}התוצאות מבוססות על כתבות שנשמרו עד {{ archive.last_success|israel_time }}.{% endif %}
     האפליקציה תנסה שוב אוטומטית.
   </div>
@@ -60,6 +60,7 @@
     {% for article in articles %}
       <li>
         <div class="article-meta">
+          <span class="badge badge-source">{{ source_name(article.source) }}</span>
           {% if article.category_name %}<span class="badge">{{ article.category_name }}</span>{% endif %}
           {% if article.published %}<span class="muted date">{{ article.published|israel_time }}</span>{% endif %}
           {% if article.author %}<span class="muted">· {{ article.author }}</span>{% endif %}

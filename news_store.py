@@ -1,4 +1,5 @@
-"""The article archive: a SQLite database of Kan articles from the last 7 days, with full-text search.
+"""The article archive: a SQLite database of news articles (Kan, plus ynet to fill gaps) from the last
+7 days, with full-text search.
 
 How search works (no AI needed for this part):
 - Every article's title, subtitle and full text go into an FTS5 search index ("full-text search").
@@ -29,7 +30,8 @@ CREATE TABLE IF NOT EXISTS articles (
     published_at   TEXT NOT NULL,              -- UTC, for sorting and the 7-day window
     published_local TEXT NOT NULL DEFAULT '',  -- as written on the site (Israel time), for display
     text           TEXT NOT NULL,
-    scraped_at     TEXT NOT NULL
+    scraped_at     TEXT NOT NULL,
+    source         TEXT NOT NULL DEFAULT 'kan'  -- which site: "kan" or "ynet"
 );
 CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at);
 
@@ -58,7 +60,8 @@ CREATE TABLE IF NOT EXISTS collector_runs (
     finished_at  TEXT,
     status       TEXT NOT NULL DEFAULT 'running',  -- running / ok / blocked / error
     new_articles INTEGER NOT NULL DEFAULT 0,
-    message      TEXT NOT NULL DEFAULT ''
+    message      TEXT NOT NULL DEFAULT '',
+    source       TEXT NOT NULL DEFAULT 'kan'       -- each site has its own rounds and pauses
 );
 """
 
@@ -162,6 +165,11 @@ class NewsStore:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")  # lets the collector write while users search
             conn.executescript(SCHEMA)
+            # Archives made before ynet was added have no "source" column: add it (old rows are Kan).
+            for table in ("articles", "collector_runs"):
+                columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+                if "source" not in columns:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'kan'")
             # A round that was still running when the app stopped will never finish: mark it.
             conn.execute("UPDATE collector_runs SET status='error', message='interrupted (app stopped)' "
                          "WHERE status='running'")
@@ -201,11 +209,11 @@ class NewsStore:
             cur = conn.execute(
                 """INSERT OR IGNORE INTO articles
                    (url, title, subtitle, category, category_name, author, image_url,
-                    published_at, published_local, text, scraped_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    published_at, published_local, text, scraped_at, source)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (article.url, article.title, article.subtitle, article.category, article.category_name,
                  article.author, article.image_url, published, article.published, article.text,
-                 utc_now().isoformat(timespec="seconds")),
+                 utc_now().isoformat(timespec="seconds"), getattr(article, "source", "") or "kan"),
             )
             return cur.rowcount == 1
 
@@ -217,10 +225,11 @@ class NewsStore:
             conn.execute("DELETE FROM skipped_urls WHERE skipped_at < ?", (cutoff,))
             return conn.execute("DELETE FROM articles WHERE published_at < ?", (cutoff,)).rowcount
 
-    def start_run(self):
+    def start_run(self, source="kan"):
         with self._connect() as conn:
             return conn.execute(
-                "INSERT INTO collector_runs (started_at) VALUES (?)", (utc_now().isoformat(timespec="seconds"),)
+                "INSERT INTO collector_runs (started_at, source) VALUES (?, ?)",
+                (utc_now().isoformat(timespec="seconds"), source),
             ).lastrowid
 
     def finish_run(self, run_id, status, new_articles, message=""):
@@ -229,6 +238,19 @@ class NewsStore:
                 "UPDATE collector_runs SET finished_at=?, status=?, new_articles=?, message=? WHERE id=?",
                 (utc_now().isoformat(timespec="seconds"), status, new_articles, message[:500], run_id),
             )
+
+    def last_round(self, source="kan"):
+        """(status, finished time) of one site's last finished round that reached the site ('ok' or
+        'blocked'), or None. The collector uses it after a restart, so it does not knock on a site's
+        door again right after being blocked."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT status, finished_at FROM collector_runs WHERE status IN ('ok', 'blocked') "
+                "AND finished_at IS NOT NULL AND source = ? ORDER BY id DESC LIMIT 1", (source,)
+            ).fetchone()
+        if not row:
+            return None
+        return row["status"], datetime.fromisoformat(row["finished_at"])
 
     # ---------- reading (used by the web app) ----------
 
@@ -247,7 +269,17 @@ class NewsStore:
                 "SELECT status, finished_at, message FROM collector_runs "
                 "WHERE status != 'running' ORDER BY id DESC LIMIT 1"
             ).fetchone()
+            sources = [row[0] for row in conn.execute(
+                "SELECT source, COUNT(*) FROM articles WHERE published_at >= ? GROUP BY source "
+                "ORDER BY source != 'kan', source", (cutoff,))]
+            # Sites whose latest round (that reached the site) was blocked.
+            blocked = [row[0] for row in conn.execute(
+                "SELECT source, status FROM collector_runs WHERE id IN ("
+                "  SELECT MAX(id) FROM collector_runs WHERE status IN ('ok', 'blocked') GROUP BY source) "
+                "ORDER BY source != 'kan', source") if row[1] == "blocked"]
         return {
+            "sources": sources,
+            "blocked_sources": blocked,
             "article_count": count,
             "category_count": categories,
             "last_success": last_ok["finished_at"] if last_ok else None,
@@ -256,7 +288,7 @@ class NewsStore:
         }
 
     def latest_in_category(self, category, limit=12, days=ARCHIVE_DAYS):
-        """The newest articles of one Kan section, newest first."""
+        """The newest articles of one section (all sites), newest first."""
         cutoff = (utc_now() - timedelta(days=days)).isoformat(timespec="seconds")
         with self._connect() as conn:
             rows = conn.execute(

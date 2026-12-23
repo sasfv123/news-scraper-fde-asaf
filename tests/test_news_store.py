@@ -1,4 +1,5 @@
 """Tests for the article archive and its free-text search, on a temporary database."""
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -109,6 +110,50 @@ class TestStore(StoreTestCase):
         self.assertEqual(status["last_status"], "blocked")
         self.assertIsNone(status["last_success"])
 
+
+
+class TestSources(StoreTestCase):
+    def test_old_archive_without_source_column_is_upgraded(self):
+        path = Path(self.tmp.name) / "old.db"
+        conn = sqlite3.connect(path)
+        conn.executescript("""
+            CREATE TABLE articles (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL, subtitle TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+                category_name TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+                image_url TEXT NOT NULL DEFAULT '', published_at TEXT NOT NULL,
+                published_local TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, scraped_at TEXT NOT NULL);
+            CREATE TABLE collector_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL,
+                finished_at TEXT, status TEXT NOT NULL DEFAULT 'running',
+                new_articles INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '');
+            INSERT INTO articles (url, title, published_at, text, scraped_at)
+                VALUES ('https://www.kan.org.il/x/', 'ישן', '2026-12-22T10:00:00+00:00', 'טקסט', 'now');
+        """)
+        conn.commit()
+        conn.close()
+        store = NewsStore(str(path))
+        with store._connect() as c:
+            self.assertEqual(c.execute("SELECT source FROM articles").fetchone()[0], "kan")
+        store.finish_run(store.start_run("ynet"), "ok", 0)
+        self.assertIsNotNone(store.last_round("ynet"))
+
+    def test_status_lists_sites_kan_first_and_blocked_sites(self):
+        self.store.save_article(article(1, "כתבה מכאן", "טקסט"))
+        ynet = article(2, "כתבה מ-ynet", "טקסט")
+        ynet.url, ynet.source = "https://www.ynet.co.il/news/article/a1", "ynet"
+        self.store.save_article(ynet)
+        self.store.finish_run(self.store.start_run("kan"), "blocked", 0, "HTTP 403")
+        self.store.finish_run(self.store.start_run("ynet"), "ok", 1)
+        status = self.store.status()
+        self.assertEqual(status["sources"], ["kan", "ynet"])
+        self.assertEqual(status["blocked_sources"], ["kan"])
+        self.store.finish_run(self.store.start_run("kan"), "ok", 0)
+        self.assertEqual(self.store.status()["blocked_sources"], [])
+
+    def test_last_round_is_per_site(self):
+        self.store.finish_run(self.store.start_run("kan"), "blocked", 0)
+        self.store.finish_run(self.store.start_run("ynet"), "ok", 0)
+        self.assertEqual(self.store.last_round("kan")[0], "blocked")
+        self.assertEqual(self.store.last_round("ynet")[0], "ok")
 
 if __name__ == "__main__":
     unittest.main()

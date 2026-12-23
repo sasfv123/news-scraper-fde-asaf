@@ -1,17 +1,18 @@
-"""Background collector: keeps the article archive (news_store.py) filled with the last 7 days of Kan news.
+"""Background collector: keeps the article archive (news_store.py) filled with the last 7 days of news.
 
-Every round it:
-  1. reads the news home page to find all sections,
+Each site (Kan, ynet) has its own collector thread, with its own rounds and pauses, so a block on one
+site does not stop the other. Every round it:
+  1. finds the site's sections,
   2. reads each section page to find article links,
   3. downloads only articles it does not have yet (one request every few seconds), taking turns
      between sections: the newest article of each section, then the second of each, and so on.
      So a fresh install has recent news from every section after a few minutes,
      and later rounds fill in the rest of the week,
   4. deletes articles older than the archive window.
-If Kan blocks us (HTTP 403 etc.), the round stops at once and the next round waits longer.
+If a site blocks us (HTTP 403 etc.), its round stops at once and its next round waits longer.
 Searches never wait for this: they only read the local database.
 
-Run one round by hand:  .venv\\Scripts\\python.exe collector.py
+Run one round by hand:  .venv\\Scripts\\python.exe collector.py [kan|ynet]
 """
 import logging
 import threading
@@ -22,9 +23,9 @@ from scrapers.kan import PageNotFoundError, SiteUnavailableError
 
 log = logging.getLogger(__name__)
 
-ROUND_INTERVAL_SECONDS = 20 * 60   # normal pause between rounds
+ROUND_INTERVAL_SECONDS = 30 * 60   # normal pause between rounds (gentle: look like a reader, not a crawler)
 BLOCKED_PAUSE_SECONDS = 45 * 60    # longer pause after the site blocked us
-MAX_NEW_PER_ROUND = 50             # spread the first fill over several rounds (Kan blocks long bursts)
+MAX_NEW_PER_ROUND = 10             # few articles per round: Kan blocked us after rounds of 50
 
 
 class Collector:
@@ -33,30 +34,32 @@ class Collector:
         self.scraper = scraper
         self.max_new = max_new
         self.archive_days = archive_days
+        self.source = getattr(scraper, "SOURCE", "") or "kan"
 
     def run_once(self):
         """Run one collection round. Returns 'ok', 'blocked' or 'error'."""
-        run_id = self.store.start_run()
+        run_id = self.store.start_run(self.source)
         self._new_in_run = 0
         try:
             new = self._collect()
         except SiteUnavailableError as exc:
-            log.warning("Collector stopped, site unavailable: %s (saved %d new articles)", exc, self._new_in_run)
+            log.warning("Collector %s stopped, site unavailable: %s (saved %d new articles)",
+                        self.source, exc, self._new_in_run)
             self.store.finish_run(run_id, "blocked", self._new_in_run, str(exc))
             return "blocked"
         except Exception as exc:  # a bug should not kill the background thread
-            log.exception("Collector failed")
+            log.exception("Collector %s failed", self.source)
             self.store.finish_run(run_id, "error", self._new_in_run, f"{type(exc).__name__}: {exc}")
             return "error"
         removed = self.store.prune()
-        log.info("Collector round done: %d new articles, %d old removed", new, removed)
+        log.info("Collector %s round done: %d new articles, %d old removed", self.source, new, removed)
         self.store.finish_run(run_id, "ok", new)
         return "ok"
 
     def _collect(self):
         cutoff = (datetime.now(timezone.utc) - timedelta(days=self.archive_days)).isoformat(timespec="seconds")
         sections = self.scraper.discover_sections()
-        log.info("Collector: %d sections: %s", len(sections), ", ".join(sections))
+        log.info("Collector %s: %d sections: %s", self.source, len(sections), ", ".join(sections))
 
         # Step 1: read every section page and keep the links we have never seen.
         queues = []
@@ -87,8 +90,10 @@ class Collector:
             if published and published < cutoff:
                 self.store.mark_skipped(url, "older than archive")
                 continue
-            # The section's name as shown in Kan's menu is the most reliable category name.
-            # (An article listed on one section page can belong to another: its URL says which.)
+            # The section's name as shown in the site's menu is the most reliable category name.
+            # (An article listed on one section page can belong to another: the article says which.)
+            if not article.category:
+                article.category = slug
             if article.category in sections:
                 article.category_name = sections[article.category]
             elif not article.category_name:
@@ -107,19 +112,43 @@ def interleave(queues):
                 yield links[i], slug
 
 
-def start_background(store, scraper_factory, stop_event=None):
-    """Start the collector in a background thread that runs while the web app runs."""
+def first_wait(store, now=None, source="kan"):
+    """Seconds to wait before a site's first round after the app starts.
+
+    The pause between rounds used to live only in memory, so every restart of the app sent a new
+    request at once, even minutes after Kan had blocked us (a test found 6 tries in 16 minutes).
+    Now the last round in the database decides: 45 minutes after a block, 30 after a good round."""
+    last = store.last_round(source)
+    if not last:
+        return 0
+    status, finished = last
+    pause = BLOCKED_PAUSE_SECONDS if status == "blocked" else ROUND_INTERVAL_SECONDS
+    passed = ((now or datetime.now(timezone.utc)) - finished).total_seconds()
+    return max(0, pause - passed)
+
+
+def start_background(store, scraper_factories, stop_event=None):
+    """Start one background collector thread per site; they run while the web app runs.
+
+    scraper_factories: {"kan": make_kan_scraper, "ynet": make_ynet_scraper}"""
     stop_event = stop_event or threading.Event()
 
-    def loop():
+    def loop(source, factory):
+        wait = first_wait(store, source=source)
+        if wait:
+            log.info("Collector %s: last round was recent, first round in %d minutes", source, round(wait / 60))
+            stop_event.wait(wait)
         while not stop_event.is_set():
-            status = Collector(store, scraper_factory()).run_once()
+            status = Collector(store, factory()).run_once()
             pause = BLOCKED_PAUSE_SECONDS if status == "blocked" else ROUND_INTERVAL_SECONDS
             stop_event.wait(pause)
 
-    thread = threading.Thread(target=loop, name="collector", daemon=True)
-    thread.start()
-    return thread, stop_event
+    threads = []
+    for source, factory in scraper_factories.items():
+        thread = threading.Thread(target=loop, args=(source, factory), name=f"collector-{source}", daemon=True)
+        thread.start()
+        threads.append(thread)
+    return threads, stop_event
 
 
 if __name__ == "__main__":
@@ -127,10 +156,11 @@ if __name__ == "__main__":
 
     import config
     from news_store import NewsStore
-    from scrapers.kan import KanScraper
+    from scrapers.sources import SCRAPERS
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     sys.stdout.reconfigure(encoding="utf-8")
     store = NewsStore(config.NEWS_DATABASE_PATH)
-    result = Collector(store, KanScraper(delay=config.SCRAPE_DELAY_SECONDS)).run_once()
+    source = sys.argv[1] if len(sys.argv) > 1 else "kan"
+    result = Collector(store, SCRAPERS[source](delay=config.SCRAPE_DELAY_SECONDS)).run_once()
     print("Result:", result, store.status())

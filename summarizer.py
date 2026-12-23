@@ -16,6 +16,8 @@ import time
 from google import genai
 from google.genai import errors, types
 
+from scrapers.common import source_name
+
 log = logging.getLogger(__name__)
 
 MAX_CHARS_PER_ARTICLE = 6000  # keeps requests small enough for the free tier
@@ -35,6 +37,13 @@ ACCURACY_RULES = """Accuracy rules (the most important part):
   must never become "agreed" or "decided".
 - Do not mix up people: keep who said what and who did what exactly as in the article.
 - If something is unclear in the article, leave it out rather than guess."""
+
+# The user's rule: Kan is the main source; other sites (ynet) only fill gaps, and on the same event
+# Kan's article wins.
+SOURCE_RULES = """Sources:
+- Each article shows its news site. "כאן חדשות" (Kan News) is the main source.
+- If an article from another site reports the same event as a Kan article, use only the Kan article,
+  and do not list the other article's number."""
 
 OUTPUT_RULES = """Writing:
 - Write in Hebrew, in neutral, simple and readable language.
@@ -65,6 +74,8 @@ the articles allow. If the articles do not really answer the question, say so in
 
 {ACCURACY_RULES}
 
+{SOURCE_RULES}
+
 {OUTPUT_RULES}"""
 
 CATEGORY_INSTRUCTION = f"""You write a news briefing about one section of a news site.
@@ -75,6 +86,8 @@ Use ALL the articles and nothing else.
 
 {ACCURACY_RULES}
 
+{SOURCE_RULES}
+
 {OUTPUT_RULES}"""
 
 CHOOSE_INSTRUCTION = """You are the editor of a news briefing about one section of a news site.
@@ -82,6 +95,10 @@ You get the titles, subtitles and dates of the section's newest articles.
 Choose the {pick} most recent and most interesting ones: prefer important, substantial news over minor
 items, prefer newer articles, and avoid choosing two articles about the same event.
 Choose ONLY from the numbered list.
+Each article shows its news site. "כאן חדשות" (Kan News) is the main source: choose Kan articles first.
+Choose an article from another site only to fill places when Kan does not have {pick} substantial
+articles, or for an important event that no Kan article reports. If an article from another site is
+about the same event as a Kan article, always choose the Kan article.
 {focus}
 
 Answer with JSON only: {"chosen": [the {pick} article numbers, most important first]}"""
@@ -144,7 +161,8 @@ def build_prompt(topic, articles, category_name=None):
     for number, article in enumerate(articles, start=1):
         text = article.text[:MAX_CHARS_PER_ARTICLE]
         parts.append(
-            f"\n[{number}] Title: {article.title}\nPublished: {article.published or 'unknown'}\n"
+            f"\n[{number}] Site: {source_name(getattr(article, 'source', ''))}\n"
+            f"Title: {article.title}\nPublished: {article.published or 'unknown'}\n"
             f"Subtitle: {article.subtitle or '-'}\nText:\n{text}"
         )
     return "\n".join(parts)
@@ -162,7 +180,8 @@ def build_verify_prompt(articles, paragraphs, analysis):
 def build_choose_prompt(category_name, articles):
     parts = [f"News section: {category_name}", "", "Newest articles (titles only):"]
     for number, article in enumerate(articles, start=1):
-        parts.append(f"[{number}] {article.published or ''} | {article.title} | {article.subtitle or '-'}")
+        parts.append(f"[{number}] {source_name(getattr(article, 'source', ''))} | {article.published or ''} | "
+                     f"{article.title} | {article.subtitle or '-'}")
     return "\n".join(parts)
 
 
