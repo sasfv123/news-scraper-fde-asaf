@@ -100,3 +100,8 @@ button:disabled { opacity: .6; cursor: wait; }
 }
 .article-title { font-weight: 600; font-size: 1.05rem; }
 .subtitle { margin: 4px 0 0; color: var(--muted); font-size: .95rem; }
+
+.summary p { margin: 0 0 0.9em; line-height: 1.7; }
+.assessment { margin-top: 1.2em; padding: 0.8em 1em; border-right: 4px solid #c58b00; background: #fff8e6; border-radius: 6px; }
+.assessment h3 { margin: 0 0 0.3em; }
+.assessment-note { margin: 0 0 0.5em; font-weight: bold; color: #8a5a00; font-size: 0.92em; }

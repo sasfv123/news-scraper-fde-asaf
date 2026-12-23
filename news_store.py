@@ -5,7 +5,8 @@ How search works (no AI needed for this part):
 - The index uses "trigrams" (every 3 letters in a row), so a search for "איראן" also finds
   "לאיראן" and "באיראן": Hebrew glues small words like ל/ב/ה/ו to the front of words.
 - A free-form question is broken into meaningful words: little words like "מה", "של", "בין" are dropped.
-- Results are ranked: articles that match more of the words, in the title, and more recently, come first.
+- A free question finds only articles that contain ALL its keywords; headline matches and newer come first.
+- A query that is just a topic name ("ביטחון", "ספורט") is a category: see detect_category().
 """
 import re
 import sqlite3
@@ -72,8 +73,20 @@ STOPWORDS = set("""
 
 HEBREW_PREFIXES = "והבלמשכ"
 
-# A search word that appears in more than this share of all archived articles counts as "common".
-COMMON_WORD_SHARE = 0.3
+# Searching for just a topic name opens "category mode": the newest articles of that Kan section.
+# Kan section (in the URL) -> words a user may type for it, and a Hebrew label.
+CATEGORIES = {
+    "politic":   ("פוליטי מדיני", ["פוליטיקה", "פוליטי", "מדיני", "פוליטי מדיני", "מדיניות"]),
+    "defense":   ("צבא וביטחון", ["ביטחון", "בטחון", "ביטחוני", "בטחוני", "צבא", "צבא וביטחון", "צבא ובטחון"]),
+    "sport":     ("ספורט", ["ספורט"]),
+    "economic":  ("כלכלה", ["כלכלה", "כלכלי", "כסף"]),
+    "global":    ("עולם", ["עולם", "בעולם", "חדשות העולם", "חו\"ל", "חו״ל"]),
+    "arabworld": ("העולם הערבי", ["העולם הערבי", "עולם ערבי", "ערבי", "ערבים"]),
+    "local":     ("בארץ", ["בארץ", "הארץ", "חדשות הארץ"]),
+    "law":       ("משפט", ["משפט", "משפטים", "חוק"]),
+    "culture":   ("תרבות", ["תרבות"]),
+    "opinions":  ("דעות ופרשנויות", ["דעות", "פרשנות", "פרשנויות", "דעות ופרשנויות"]),
+}
 
 
 def utc_now():
@@ -122,6 +135,24 @@ def query_terms(query):
         if variants and variants not in groups:
             groups.append(variants)
     return groups[:8]
+
+
+def detect_category(query):
+    """'ביטחון' -> 'defense'. Returns None when the query is not just a topic name (a free question)."""
+    words = [w.strip("\"'״׳") for w in re.findall(r"[\w\"'״׳]+", query)]
+    words = [w for w in words if w and w not in STOPWORDS]
+    if not words:
+        return None
+    text = " ".join(words)
+    candidates = {text, text[1:] if text.startswith("ה") and len(text) > 3 else text}  # "הביטחון"
+    for slug, (_, names) in CATEGORIES.items():
+        if candidates & set(names):
+            return slug
+    return None
+
+
+def category_label(slug):
+    return CATEGORIES.get(slug, (slug, []))[0]
 
 
 class NewsStore:
@@ -224,43 +255,44 @@ class NewsStore:
             "last_message": last["message"] if last else "",
         }
 
-    def search(self, query, limit=10, days=ARCHIVE_DAYS):
-        """Free-form search over the last `days` days. Returns a list of dicts, best match first."""
-        groups = query_terms(query)
-        if not groups:
-            return []
-        spellings = [v for group in groups for v in group]
-        fts_query = " OR ".join('"' + v.replace('"', '""') + '"' for v in spellings)
+    def latest_in_category(self, category, limit=12, days=ARCHIVE_DAYS):
+        """The newest articles of one Kan section, newest first."""
         cutoff = (utc_now() - timedelta(days=days)).isoformat(timespec="seconds")
         with self._connect() as conn:
             rows = conn.execute(
-                """SELECT a.*, bm25(articles_fts, 6.0, 3.0, 1.0) AS score
-                   FROM articles_fts JOIN articles a ON a.id = articles_fts.rowid
-                   WHERE articles_fts MATCH ? AND a.published_at >= ?
-                   ORDER BY score LIMIT 2000""",
+                "SELECT * FROM articles WHERE category = ? AND published_at >= ? "
+                "ORDER BY published_at DESC LIMIT ?", (category, cutoff, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def search(self, query, limit=10, days=ARCHIVE_DAYS):
+        """Free-question search over the last `days` days.
+
+        Only articles that contain ALL the question's keywords (in any of their spellings) are kept.
+        Order: more keywords in the headline first, then newer first.
+        """
+        groups = query_terms(query)
+        if not groups:
+            return []
+        # The index finds articles with each keyword; AND keeps only articles that have all of them.
+        fts_query = " AND ".join(
+            "(" + " OR ".join('"' + v.replace('"', '""') + '"' for v in group) + ")" for group in groups
+        )
+        cutoff = (utc_now() - timedelta(days=days)).isoformat(timespec="seconds")
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT a.* FROM articles_fts JOIN articles a ON a.id = articles_fts.rowid
+                   WHERE articles_fts MATCH ? AND a.published_at >= ?""",
                 (fts_query, cutoff),
             ).fetchall()
-            total = conn.execute("SELECT COUNT(*) FROM articles WHERE published_at >= ?", (cutoff,)).fetchone()[0]
 
         results = []
         for row in rows:
             item = dict(row)
-            haystack = f"{item['title']} {item['subtitle']} {item['text']}"
             title_part = f"{item['title']} {item['subtitle']}"
-            item["matched_terms"] = [g[0] for g in groups if any(v in haystack for v in g)]
             item["title_matches"] = sum(1 for g in groups if any(v in title_part for v in g))
             results.append(item)
-
-        # A word found in a large part of the archive (like "ישראל") says little about the topic.
-        # If the question also has rarer words, an article must contain at least one of them.
-        if total >= 20:
-            counts = {g[0]: sum(1 for r in results if g[0] in r["matched_terms"]) for g in groups}
-            informative = {term for term, n in counts.items() if n <= COMMON_WORD_SHARE * total}
-            if informative:
-                results = [r for r in results if informative & set(r["matched_terms"])]
-        # More words matched > more words in the headline > better text score > newer.
-        results.sort(key=lambda r: (-len(r["matched_terms"]), -r["title_matches"], r["score"],
-                                    _reverse(r["published_at"])))
+        results.sort(key=lambda r: (-r["title_matches"], _reverse(r["published_at"])))
         return results[:limit]
 
 

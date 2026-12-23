@@ -11,23 +11,33 @@ from app import create_app
 from scrapers.kan import Article
 from summarizer import SummaryError
 
-SUMMARY = {"summary": "זה הסיכום", "key_points": [{"text": "נקודה חשובה", "sources": [1]}]}
-
-
 def recent_article():
     published = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds")
     return Article(url="https://www.kan.org.il/content/kan-news/sport/1/", title="משחק הכדורגל נדחה",
-                   text="המשחק נדחה בגלל המתיחות מול איראן", subtitle="תקציר הכתבה",
+                   text="המשחק נדחה בגלל המתיחות בין ישראל לאיראן", subtitle="תקציר הכתבה",
                    category="sport", category_name="ספורט", published=published)
 
 
 class FakeSummarizer:
     error = None
+    calls = []
+    verified = None
+    chosen = [2, 4, 6, 8, 10]
 
-    def summarize(self, topic, articles):
+    def choose(self, articles, pick, category_name, focus=""):
+        FakeSummarizer.calls.append({"step": "choose", "articles": articles, "category_name": category_name,
+                                     "focus": focus})
         if self.error:
             raise self.error
-        return SUMMARY
+        return [n for n in self.chosen if n <= len(articles)][:pick] or [1]
+
+    def summarize(self, topic, articles, category_name=None, focus=""):
+        FakeSummarizer.calls.append({"step": "summarize", "topic": topic, "articles": articles,
+                                     "category_name": category_name, "focus": focus})
+        if self.error:
+            raise self.error
+        return {"summary": "זה הסיכום", "paragraphs": ["זה הסיכום"], "analysis": "ייתכן שהמתיחות תימשך.",
+                "used_articles": list(range(1, len(articles) + 1)), "verified": self.verified}
 
 
 class AppTestCase(unittest.TestCase):
@@ -35,6 +45,8 @@ class AppTestCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = str(Path(self.tmp.name) / "test.db")
         FakeSummarizer.error = None
+        FakeSummarizer.calls = []
+        FakeSummarizer.verified = None
         self.app = create_app({
             "TESTING": True,
             "SECRET_KEY": "test",
@@ -120,9 +132,10 @@ class TestSearch(AppTestCase):
         self.assertIn("/login", response.headers["Location"])
 
     def test_free_text_search_shows_summary_category_and_link(self):
-        html = self.search("מה קורה ביחסים בין ישראל לאיראן?").get_data(as_text=True)
+        html = self.search("מה קורה עם ישראל ואיראן?").get_data(as_text=True)
         self.assertIn("זה הסיכום", html)
-        self.assertIn("נקודה חשובה", html)
+        self.assertIn("הערכת מצב בלבד", html)
+        self.assertIn("ייתכן שהמתיחות תימשך.", html)
         self.assertIn('<span class="badge">ספורט</span>', html)
         self.assertIn('href="https://www.kan.org.il/content/kan-news/sport/1/"', html)
         self.assertIn("תקציר הכתבה", html)
@@ -131,7 +144,8 @@ class TestSearch(AppTestCase):
         self.assertIn("במאגר 1 כתבות", self.client.get("/search").get_data(as_text=True))
 
     def test_nothing_found_message(self):
-        self.assertIn("לא נמצאו כתבות", self.search("טניס שולחן").get_data(as_text=True))
+        self.assertIn("לא נמצאו כתבות שמכילות את כל מילות החיפוש",
+                      self.search("איראן טניס").get_data(as_text=True))  # one word is missing
 
     def test_empty_archive_after_block_says_site_unreachable(self):
         self.store.prune(days=-1)  # empty the archive
@@ -151,6 +165,49 @@ class TestSearch(AppTestCase):
         html = self.search("איראן").get_data(as_text=True)
         self.assertIn("שירות ה-AI לא הצליח", html)
         self.assertIn("משחק הכדורגל נדחה", html)
+
+    def test_free_question_sends_at_most_4_articles(self):
+        for n in range(2, 8):
+            self.store.save_article(Article(url=f"https://www.kan.org.il/content/kan-news/politic/{n}/",
+                                            title=f"איראן {n}", text="ידיעה על איראן", category="politic",
+                                            published=recent_article().published))
+        self.search("איראן")
+        self.assertEqual(len(FakeSummarizer.calls[0]["articles"]), 4)
+        self.assertEqual([c["step"] for c in FakeSummarizer.calls], ["summarize"])  # no choosing step
+
+    def test_category_search_uses_newest_of_section_and_shows_5_chosen(self):
+        for n in range(2, 32):
+            published = (datetime.now(timezone.utc) - timedelta(hours=n)).isoformat(timespec="seconds")
+            self.store.save_article(Article(url=f"https://www.kan.org.il/content/kan-news/defense/{n}/",
+                                            title=f"ידיעה ביטחונית {n}", text="טקסט", category="defense",
+                                            category_name="צבא וביטחון", published=published))
+        html = self.search("ביטחון").get_data(as_text=True)
+        choose, summarize = FakeSummarizer.calls
+        self.assertEqual(choose["category_name"], "צבא וביטחון")
+        self.assertEqual(len(choose["articles"]), 25)              # step 1 sees the section's 25 newest...
+        self.assertIn("enemies", choose["focus"])                  # with the security focus...
+        self.assertEqual(choose["focus"], summarize["focus"])
+        self.assertEqual(choose["articles"][0].title, "ידיעה ביטחונית 2")
+        chosen_titles = [choose["articles"][n - 1].title for n in FakeSummarizer.chosen]
+        self.assertEqual([a.title for a in summarize["articles"]], chosen_titles)  # ...step 2 only the 5 chosen
+        self.assertIn("תקציר המדור: צבא וביטחון", html)
+        self.assertEqual(html.count('class="article-title"'), 5)    # and only those 5 are shown
+
+    def test_other_sections_have_no_special_focus(self):
+        self.store.save_article(Article(url="https://www.kan.org.il/content/kan-news/culture/9/", title="הצגה",
+                                        text="טקסט", category="culture", published=recent_article().published))
+        self.search("תרבות")
+        self.assertEqual(FakeSummarizer.calls[0]["focus"], "")
+
+    def test_category_without_articles_says_so(self):
+        html = self.search("משפט").get_data(as_text=True)
+        self.assertIn("אין כרגע במאגר כתבות מהמדור", html)
+
+    def test_failed_second_check_is_shown_to_the_reader(self):
+        FakeSummarizer.verified = False
+        self.assertIn("לא עבר בדיקה שנייה מול הכתבות", self.search("איראן").get_data(as_text=True))
+        FakeSummarizer.verified = True
+        self.assertNotIn("בדיקה שנייה", self.search("איראן").get_data(as_text=True))
 
     def test_empty_topic_is_rejected(self):
         self.assertEqual(self.search(topic="   ").status_code, 400)

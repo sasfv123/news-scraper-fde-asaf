@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from news_store import NewsStore, query_terms
+from news_store import NewsStore, detect_category, query_terms
 from scrapers.kan import Article
 
 
@@ -41,6 +41,20 @@ class TestQueryTerms(unittest.TestCase):
         self.assertEqual(query_terms("מה קורה היום?"), [])
 
 
+class TestDetectCategory(unittest.TestCase):
+    def test_topic_names_are_categories(self):
+        self.assertEqual(detect_category("ביטחון"), "defense")
+        self.assertEqual(detect_category("הביטחון"), "defense")
+        self.assertEqual(detect_category("ספורט"), "sport")
+        self.assertEqual(detect_category("חדשות ספורט"), "sport")  # "חדשות" is a stop word
+        self.assertEqual(detect_category("פוליטיקה"), "politic")
+
+    def test_free_questions_are_not_categories(self):
+        self.assertIsNone(detect_category("מה קורה ביחסים בין ישראל לאיראן?"))
+        self.assertIsNone(detect_category("ספורט ואיראן"))
+        self.assertIsNone(detect_category("מה קורה?"))
+
+
 class TestStore(StoreTestCase):
     def test_save_is_idempotent(self):
         a = article(1, "כותרת", "טקסט")
@@ -49,29 +63,35 @@ class TestStore(StoreTestCase):
         self.assertTrue(self.store.has_url(a.url))
 
     def test_search_finds_words_inside_the_text_in_any_category(self):
-        self.store.save_article(article(1, "גמר הגביע בכדורגל", "המשחק נדחה בגלל המתיחות מול איראן",
+        self.store.save_article(article(1, "גמר הגביע בכדורגל", "המשחק נדחה בגלל המתיחות בין ישראל לאיראן",
                                         category="sport", category_name="ספורט"))
         self.store.save_article(article(2, "מזג האוויר", "גשם צפוי מחר"))
-        results = self.store.search("יחסי ישראל איראן")
+        results = self.store.search("ישראל איראן")
         self.assertEqual([r["category_name"] for r in results], ["ספורט"])
 
     def test_prefixed_query_word_matches(self):
         self.store.save_article(article(1, "דיון בכנסת", "שר החוץ דיבר על איראן"))
         self.assertEqual(len(self.store.search("לאיראן")), 1)
 
-    def test_more_matched_words_ranks_first(self):
+    def test_only_articles_with_all_keywords_are_found(self):
         self.store.save_article(article(1, "ישראל", "ידיעה על ישראל בלבד"))
-        self.store.save_article(article(2, "ישראל ואיראן", "ישראל ואיראן בעימות"))
-        results = self.store.search("ישראל איראן")
-        self.assertEqual(results[0]["url"].rstrip("/").split("/")[-1], "2")
+        self.store.save_article(article(2, "איראן", "ידיעה על איראן בלבד"))
+        self.store.save_article(article(3, "עימות", "ישראל ואיראן בעימות"))
+        self.assertEqual([r["title"] for r in self.store.search("ישראל איראן")], ["עימות"])
 
-    def test_common_word_alone_is_not_enough(self):
-        for n in range(20):
-            self.store.save_article(article(n, f"ידיעה {n}", "ידיעה כללית על ישראל"))
-        self.store.save_article(article(100, "הכנסת", "דיון על ישראל ואיראן"))
-        self.store.save_article(article(101, "כדורגל", "המשחק נדחה בגלל איראן", category="sport"))
-        found = {r["title"] for r in self.store.search("יחסי ישראל איראן")}
-        self.assertEqual(found, {"הכנסת", "כדורגל"})
+    def test_headline_matches_first_then_newer(self):
+        self.store.save_article(article(1, "ידיעה ישנה", "ישראל ואיראן", age_days=1))
+        self.store.save_article(article(2, "ידיעה חדשה", "ישראל ואיראן", age_days=0))
+        self.store.save_article(article(3, "ישראל ואיראן בכותרת", "ישראל ואיראן", age_days=3))
+        titles = [r["title"] for r in self.store.search("ישראל איראן")]
+        self.assertEqual(titles, ["ישראל ואיראן בכותרת", "ידיעה חדשה", "ידיעה ישנה"])
+
+    def test_latest_in_category_newest_first(self):
+        self.store.save_article(article(1, "ישן", "טקסט", category="defense", age_days=3))
+        self.store.save_article(article(2, "חדש", "טקסט", category="defense", age_days=1))
+        self.store.save_article(article(3, "אחר", "טקסט", category="politic", age_days=1))
+        self.store.save_article(article(4, "ישן מדי", "טקסט", category="defense", age_days=9))
+        self.assertEqual([r["title"] for r in self.store.latest_in_category("defense")], ["חדש", "ישן"])
 
     def test_older_than_seven_days_is_not_found_and_is_pruned(self):
         self.store.save_article(article(1, "איראן ישן", "איראן", age_days=10))

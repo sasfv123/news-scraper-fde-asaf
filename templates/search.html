@@ -5,7 +5,7 @@
   <h1>על מה תרצו לקרוא?</h1>
   <form method="post" id="search-form" class="search-row">
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-    <input name="topic" value="{{ topic or '' }}" placeholder="שאלה או נושא חופשי, למשל: מה קורה ביחסים בין ישראל לאיראן?" required maxlength="200" aria-label="נושא לחיפוש">
+    <input name="topic" value="{{ topic or '' }}" placeholder="נושא (למשל: ביטחון, ספורט) או שאלה חופשית (למשל: מה קורה עם איראן?)" required maxlength="200" aria-label="נושא לחיפוש">
     <button type="submit" id="search-button">סכמו לי</button>
   </form>
   <p class="muted" id="wait-note" hidden>מחפשים במאגר ומסכמים... זה יכול לקחת כמה שניות.</p>
@@ -31,27 +31,34 @@
 
 {% if summary %}
 <section class="card">
-  <h2>סיכום: {{ topic }}</h2>
-  <p class="summary">{{ summary.summary }}</p>
-  {% if summary.key_points %}
-    <h3>נקודות מרכזיות</h3>
-    <ul class="points">
-      {% for point in summary.key_points %}
-        <li>{{ point.text }}
-          {% for n in point.sources %}<a class="source" href="#article-{{ n }}">[{{ n }}]</a>{% endfor %}
-        </li>
-      {% endfor %}
-    </ul>
+  {% if mode == 'category' %}
+    <h2>תקציר המדור: {{ category_name }}</h2>
+    <p class="muted">{{ articles|length }} הכתבות העדכניות והמעניינות במדור</p>
+  {% else %}
+    <h2>סיכום: {{ topic }}</h2>
+  {% endif %}
+  <div class="summary">
+    {% for paragraph in summary.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+  </div>
+  {% if summary.verified == false %}
+    <p class="muted">שימו לב: הסיכום הזה לא עבר בדיקה שנייה מול הכתבות (המודל החזק לא היה זמין). מומלץ לבדוק בכתבות המקוריות.</p>
+  {% endif %}
+  {% if summary.analysis %}
+    <div class="assessment">
+      <h3>ניתוח והערכת מצב</h3>
+      <p class="assessment-note">הערכת מצב בלבד — אינה מידע מהכתבות, ואין לראות בה עובדה.</p>
+      <p>{{ summary.analysis }}</p>
+    </div>
   {% endif %}
 </section>
 {% endif %}
 
 {% if articles %}
 <section class="card">
-  <h2>הכתבות ({{ articles|length }})</h2>
+  <h2>{% if summary %}הכתבות שסוכמו{% else %}הכתבות שנמצאו{% endif %} ({{ articles|length }})</h2>
   <ol class="articles">
     {% for article in articles %}
-      <li id="article-{{ loop.index }}">
+      <li>
         <div class="article-meta">
           {% if article.category_name %}<span class="badge">{{ article.category_name }}</span>{% endif %}
           {% if article.published %}<span class="muted date">{{ article.published|israel_time }}</span>{% endif %}

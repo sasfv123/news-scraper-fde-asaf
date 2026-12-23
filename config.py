@@ -10,6 +10,13 @@ BASE_DIR = Path(__file__).parent
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Used in this order when the main model is busy or too slow (free models are sometimes overloaded).
+# Strongest first; the "lite" model is fast but makes more mistakes, so it is the last resort.
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.7-flash,gemini-3.5-flash,gemini-3.5-flash-lite")
+# How long to wait for each model before giving up.
+AI_TIMEOUT_SECONDS = float(os.getenv("AI_TIMEOUT_SECONDS", "30"))
+# Second check of every summary against the articles (slower, but catches meaning changes).
+AI_VERIFY = os.getenv("AI_VERIFY", "true").lower() in ("1", "true", "yes")
 
 # Signs the login cookie so users cannot fake being logged in.
 SECRET_KEY = os.getenv("SECRET_KEY", "")
@@ -18,7 +25,6 @@ DATABASE_PATH = os.getenv("DATABASE_PATH", str(BASE_DIR / "data" / "app.db"))
 NEWS_DATABASE_PATH = os.getenv("NEWS_DATABASE_PATH", str(BASE_DIR / "data" / "news.db"))
 
 # How many of the best-matching articles are shown and sent to the AI.
-MAX_ARTICLES = int(os.getenv("MAX_ARTICLES", "8"))
 
 # Background collector: seconds between requests to Kan, and whether it runs with the app.
 SCRAPE_DELAY_SECONDS = float(os.getenv("SCRAPE_DELAY_SECONDS", "8"))

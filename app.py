@@ -2,8 +2,9 @@
 
 Flow of a search:
   (in the background, collector.py keeps data/news.db filled with the last 7 days of Kan articles)
-  user types a question -> free-text search in the local archive -> Gemini summarizes the best articles
-  -> page shows the summary, key points and the articles with their Kan category and links.
+  user types a topic name ("ביטחון") -> the section's newest articles -> Gemini picks 5 and summarizes them
+  user types a free question -> the 4 best articles containing all its keywords -> Gemini summarizes them
+  -> page shows one continuous summary, a short "assessment only" analysis, and the summarized articles.
 
 Run:  .venv\\Scripts\\python.exe app.py   then open http://127.0.0.1:5000
 """
@@ -18,9 +19,9 @@ from flask import Flask, abort, flash, redirect, render_template, request, sessi
 import collector
 import config
 import db
-from news_store import ARCHIVE_DAYS, NewsStore
+from news_store import ARCHIVE_DAYS, NewsStore, category_label, detect_category
 from scrapers.kan import Article, KanScraper
-from summarizer import Summarizer, SummaryError
+from summarizer import CATEGORY_FOCUS, Summarizer, SummaryError
 
 log = logging.getLogger(__name__)
 
@@ -35,13 +36,15 @@ def create_app(overrides=None):
         SECRET_KEY=config.SECRET_KEY,
         DATABASE_PATH=config.DATABASE_PATH,
         NEWS_DATABASE_PATH=config.NEWS_DATABASE_PATH,
-        MAX_ARTICLES=config.MAX_ARTICLES,
         COLLECTOR_ENABLED=config.COLLECTOR_ENABLED,
         SESSION_COOKIE_HTTPONLY=True,   # page scripts cannot read the login cookie
         SESSION_COOKIE_SAMESITE="Lax",  # other sites cannot send forms with it
         # Factories make it easy to swap in fake versions in tests.
         SCRAPER_FACTORY=lambda: KanScraper(delay=config.SCRAPE_DELAY_SECONDS),
-        SUMMARIZER_FACTORY=lambda: Summarizer(config.GEMINI_API_KEY, config.GEMINI_MODEL),
+        SUMMARIZER_FACTORY=lambda: Summarizer(
+            config.GEMINI_API_KEY, config.GEMINI_MODEL,
+            fallback_model=config.GEMINI_FALLBACK_MODEL, timeout_seconds=config.AI_TIMEOUT_SECONDS,
+            verify=config.AI_VERIFY),
     )
     if overrides:
         app.config.update(overrides)
@@ -95,32 +98,74 @@ def israel_time(value):
     return moment.strftime("%d.%m %H:%M")
 
 
+QUESTION_ARTICLES = 4     # free question: summarize the 4 best articles with all the keywords
+CATEGORY_ARTICLES = 5     # category: the AI picks 5 articles (from their titles)...
+CATEGORY_CANDIDATES = 25  # ...out of the section's 25 newest, then summarizes only those 5
+
+
+def to_article(row):
+    return Article(url=row["url"], title=row["title"], published=row["published_local"] or row["published_at"],
+                   text=row["text"], subtitle=row["subtitle"], category=row["category"],
+                   category_name=row["category_name"], author=row["author"], image_url=row["image_url"])
+
+
 def run_search(app, topic):
-    """Search the local archive and summarize. Returns (articles, summary, error_message)."""
+    """Search the local archive and summarize.
+
+    Returns a dict: articles (only the ones summarized), summary, error, mode, category_name.
+    """
     store = app.config["NEWS_STORE"]
+    result = {"articles": [], "summary": None, "error": None, "mode": "question", "category_name": None}
     status = store.status()
     if status["article_count"] == 0:
         if status["last_status"] == "blocked":
-            return [], None, ("לא הצלחנו להתחבר לאתר החדשות (כאן חדשות), ומאגר הכתבות עדיין ריק. "
-                              "האפליקציה תנסה שוב אוטומטית בעוד זמן מה.")
-        return [], None, "מאגר הכתבות עדיין נבנה: האפליקציה אוספת כתבות ברקע. נסו שוב בעוד כמה דקות."
+            result["error"] = ("לא הצלחנו להתחבר לאתר החדשות (כאן חדשות), ומאגר הכתבות עדיין ריק. "
+                               "האפליקציה תנסה שוב אוטומטית בעוד זמן מה.")
+        else:
+            result["error"] = "מאגר הכתבות עדיין נבנה: האפליקציה אוספת כתבות ברקע. נסו שוב בעוד כמה דקות."
+        return result
 
-    rows = store.search(topic, limit=app.config["MAX_ARTICLES"])
-    if not rows:
-        return [], None, (f"לא נמצאו כתבות על \"{topic}\" ב-{ARCHIVE_DAYS} הימים האחרונים. "
-                          "נסו לנסח אחרת או להשתמש במילים כלליות יותר.")
+    category = detect_category(topic)
+    if category:
+        # Category mode: the section's newest articles; the AI chooses the most interesting ones.
+        rows = store.latest_in_category(category, limit=CATEGORY_CANDIDATES)
+        name = (rows[0]["category_name"] if rows else "") or category_label(category)
+        result.update(mode="category", category_name=name)
+        if not rows:
+            result["error"] = (f"אין כרגע במאגר כתבות מהמדור \"{name}\" מ-{ARCHIVE_DAYS} הימים האחרונים. "
+                               "ייתכן שהמדור עדיין לא נאסף. נסו שוב מאוחר יותר.")
+            return result
+        candidates = [to_article(r) for r in rows]
 
-    articles = [Article(url=r["url"], title=r["title"], published=r["published_local"] or r["published_at"],
-                        text=r["text"], subtitle=r["subtitle"], category=r["category"],
-                        category_name=r["category_name"], author=r["author"], image_url=r["image_url"])
-                for r in rows]
+        def summarize(summarizer):
+            # Step 1: choose 5 from the titles. Step 2: summarize only those 5 (full text).
+            focus = CATEGORY_FOCUS.get(category, "")
+            chosen = [candidates[n - 1] for n in summarizer.choose(candidates, CATEGORY_ARTICLES, name, focus)]
+            return chosen, summarizer.summarize(topic, chosen, category_name=name, focus=focus)
+        fallback_articles = candidates[:CATEGORY_ARTICLES]
+    else:
+        # Free question: only articles that contain all the keywords; the 4 best are summarized.
+        rows = store.search(topic, limit=QUESTION_ARTICLES)
+        if not rows:
+            result["error"] = (f"לא נמצאו כתבות שמכילות את כל מילות החיפוש ב-{ARCHIVE_DAYS} הימים האחרונים. "
+                               "נסו לנסח אחרת, למשל עם פחות מילים או מילים כלליות יותר.")
+            return result
+        candidates = [to_article(r) for r in rows]
+
+        def summarize(summarizer):
+            return candidates, summarizer.summarize(topic, candidates)
+        fallback_articles = candidates
+
     try:
-        summary = app.config["SUMMARIZER_FACTORY"]().summarize(topic, articles)
+        candidates, summary = summarize(app.config["SUMMARIZER_FACTORY"]())
     except SummaryError as exc:
         log.warning("Summary failed: %s", exc.__cause__ or exc)
         # Still show the articles, so the search is not wasted.
-        return articles, None, f"{exc} בינתיים, אלה הכתבות שנמצאו:"
-    return articles, summary, None
+        result.update(articles=fallback_articles, error=f"{exc} בינתיים, אלה הכתבות שנמצאו:")
+        return result
+    # Show only the articles the summary is based on, in the summary's order.
+    result.update(summary=summary, articles=[candidates[n - 1] for n in summary["used_articles"]])
+    return result
 
 
 # ---------- pages ----------
@@ -199,8 +244,7 @@ def register_routes(app):
         if len(topic) > MAX_TOPIC_LENGTH:
             flash(f"הנושא ארוך מדי (עד {MAX_TOPIC_LENGTH} תווים).", "error")
             return render_template("search.html", topic=topic[:MAX_TOPIC_LENGTH]), 400
-        articles, summary, error = run_search(app, topic)
-        return render_template("search.html", topic=topic, articles=articles, summary=summary, error=error)
+        return render_template("search.html", topic=topic, **run_search(app, topic))
 
 
 if __name__ == "__main__":

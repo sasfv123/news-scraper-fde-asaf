@@ -115,3 +115,56 @@ Wrote a small test script that checks, for each candidate site: robots.txt permi
 - **Question from the user:** "If someone opens the app on another device, is the archive kept?" No: `data/` (articles and user accounts) is never uploaded, on purpose. Publishing hundreds of full Kan articles in a public repository would be republishing their content (their terms allow personal use only), and the user database is private. A new install builds its own archive.
 - **Fresh install made useful sooner:** the collector now takes turns between sections (newest article of each section, then the second of each...), so after the first round (~10 minutes) every section has recent articles; later rounds fill in the rest of the week.
 - **Wasted requests fixed:** articles that were too old, empty or missing were downloaded again every round, because they were never saved. A `skipped_urls` table now remembers them. 45 tests pass.
+
+## 2026-12-23 — Connecting Gemini for real
+
+- The user created a free key in Google AI Studio and saved it in `.env` (never pasted in the chat). Checked it without printing it: Google listed 34 models for it.
+- **Problem:** the first real summary request hung for more than 4 minutes with no answer and no error.
+  **Cause:** the free models were overloaded (Google answered "503 high demand" and "504 deadline exceeded"; `gemini-3.8-flash` did not answer even a one-word question within 90 seconds), and our code had no time limit, so a search would have frozen the page.
+  **How it was found:** tested each model with a tiny question, a 30–90 second limit and no automatic retries. Only `gemini-3.5-flash-lite` answered (in about 1 second).
+  **Fix (approved by the user):** a time limit per model (30 seconds), a backup model (`gemini-3.5-flash-lite`) tried when the main one is busy, slow or missing, and a Hebrew "the AI service is busy" message when both fail. A rejected key does not try the backup. 5 new tests (50 in total).
+- **First real search with a summary:** "מה קורה ביחסים בין ישראל לאיראן?" → a Hebrew summary with 5 key points, each pointing to its articles, plus 8 articles. **Checked the AI's work:** a surprising point (Trump on stopping US aid) was traced back to the source article and found there word for word.
+- Meanwhile the collector's new order worked: the archive grew from 73 articles in 3 sections to 120 in 7 sections before Kan blocked it again.
+
+## 2026-12-23 — The user's summary rules: two search modes
+
+**The user's instructions (paraphrased):** if the search is one topic (e.g. sport, security), scan that section, choose the 5 most recent and interesting articles, summarize each and combine them into one continuous, readable text. If it is a free question, find articles that contain all its keywords, choose the 4 most recent and relevant, and summarize them into one continuous text. Never invent information or articles; every fact must appear in an article. End with a short analysis and assessment of the future, clearly marked as an assessment only.
+**The user's choices:** keep sport; when no article has all the keywords, show a message; no source numbers inside the text; list only the summarized articles.
+
+What was built:
+- `news_store.detect_category()`: a query that is only a topic name ("ביטחון", "הביטחון", "חדשות ספורט") maps to a Kan section; anything else is a free question.
+- Free question: the search now requires ALL keywords (FTS5 `AND` between keyword groups); headline matches first, then newer. The 4 best go to the AI.
+- Category: the section's 12 newest articles. **Step 1:** the AI sees only titles/subtitles and chooses 5. **Step 2:** it gets the full text of those 5 only and summarizes them, one paragraph per article.
+- Shared accuracy rules in the prompt: facts only from the articles, never invent an article, attribute every claim ("לדברי..."), never turn "discussed/proposed/claimed" into "agreed/decided", keep who said what, leave out what is unclear (lessons from the "aid" mistake).
+- Page: continuous summary, a separate yellow box "ניתוח והערכת מצב — הערכת מצב בלבד, אינה מידע מהכתבות", and only the summarized articles.
+
+Problems found while testing with real data, and fixes:
+- **The AI used an article it did not report.** Asked to choose 5 of 12 and summarize them in one step, it summarized 6: a fact about a $7 billion arms deal came from an article not on its list, so the reader had no link to the source. Found by checking each fact against the 5 shown articles. **Fix:** the two-step design above; the AI never sees the text of articles it did not choose.
+- **The weak backup model mixed up people:** in one answer `gemini-3.5-flash-lite` wrote that PM Eisenkot ordered the strike preparation (the article says Netanyahu). **Fix:** a chain of backup models, strongest first (3.7-flash → 3.5-flash → lite); lite is only the last resort. A model that was busy is skipped for 10 minutes so searches don't wait for it again.
+- **"Answer we couldn't read":** Hebrew abbreviations written with a plain quote (רמטכ"ל) break JSON. **Fix:** Gemini's strict answer shape (`response_json_schema`), an instruction to use ״, and a repair step. The strict shape then split paragraphs at the quote ("רמטכ" / "ל ..."): the code now joins such pieces back.
+- **Checked by meaning, not only words:** for both modes, every specific fact in the summary was looked up in the summarized articles. All were found; one small exception: the AI called Netanyahu "former PM", which is true in context but not written in that article.
+- **Effect of "all keywords":** "מה קורה ביחסים בין ישראל לאיראן?" now finds 2 articles (the word "יחסים" must appear), "מה קורה עם איראן?" finds 20.
+- **Sport:** Kan's news menu has no sport section (sport is probably a separate Kan site). robots.txt allows content pages; the next request (the home page, to find the sport address) was blocked with 403, so the check waits for the block to lift.
+- 67 tests pass.
+
+## 2026-12-23 — The user refined the security briefing
+
+**The user's request (paraphrased):** the security summary covered mostly the political side; they want a professional view of Israel's security developments against its enemies, significant events, and fewer quarrels between politicians. Wording may differ from the article, but the meaning must stay the same and names of people and places must stay accurate.
+
+- `CATEGORY_FOCUS["defense"]` in `summarizer.py`: extra instructions for both steps (choosing and summarizing): operations, attacks and thwarted attacks, fronts, intelligence, weapons and procurement; political articles only when they report a real security decision. Other sections get no special focus.
+- Shared accuracy rules: own wording allowed, meaning must stay the same; names of people, places, organizations and units, numbers and dates exactly as in the article; no added titles (fixes the "former PM" slip found earlier).
+- The choosing step now sees the section's 25 newest articles instead of 12, because significant events (the thwarted attack, the Hamas network) were older than the 12 newest, which were mostly political.
+- **Problem:** the summary was cut after two paragraphs at the abbreviation רק"ם: in strict JSON mode a plain quote ends the text. **Root fix:** summaries now come back as plain text with section marks (`===ARTICLES===`, `===SUMMARY===`, `===ANALYSIS===`), so quotes are no problem at all; only the choosing step (numbers) stays JSON.
+- **Problem:** the AI wrote an Arabic letter inside a Hebrew name (סאלح). Fix: Arabic letters inside Hebrew words are replaced with the matching Hebrew letter.
+- **Result:** "ביטחון" now gives arms shipments, the explosion near Tehran, the thwarted attack in Judea and Samaria and the exposed Hamas network. 32 names and numbers were checked against the 5 articles: all found (one phrase reworded with the same meaning). 72 tests pass.
+
+## בדיקה של כל המדורים ובדיקה שנייה לסיכום
+
+**הבעיה:** בדיקה של כל מדורי האתר מצאה שינויי משמעות (טעות "הסיוע" חזרה, ציטוט שאיבד את עיקרו), אותיות מכתב זר בתוך מילים, ניתוח שהוצג בתוך הסיכום כי ה-AI שינה שם של כותרת, ופסקאות ארוכות מאוד. כל הסיכומים נכתבו על ידי המודל החלש (lite).
+
+**הפתרון:**
+- בדיקה שנייה: מודל נוסף משווה כל משפט בסיכום לכתבות ומתקן או מוחק משפט שהמשמעות שלו השתנתה.
+- זמן המנוחה של מודל עמוס קוצר מ-10 דקות ל-2.
+- אותיות זרות מוסרות מתוך מילים עבריות; כותרות בשם אחר מזוהות; פסקה ארוכה מתפצלת בסוף משפט.
+
+**מה למדנו:** בהרצה החוזרת הבודק (גם הוא lite) הוסיף טעות משלו: הערה בסוגריים שטענה בטעות שהכתבה לא מזכירה את ראש הממשלה. לכן, לפי החלטת המשתמש, הבדיקה השנייה רצה רק על מודל חזק. כשאין מודל חזק פנוי, הסיכום מוצג עם הערה לקורא שהוא לא נבדק.
