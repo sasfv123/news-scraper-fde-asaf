@@ -21,10 +21,16 @@ AI_VERIFY = os.getenv("AI_VERIFY", "true").lower() in ("1", "true", "yes")
 # Signs the login cookie so users cannot fake being logged in.
 SECRET_KEY = os.getenv("SECRET_KEY", "")
 
-DATABASE_PATH = os.getenv("DATABASE_PATH", str(BASE_DIR / "data" / "app.db"))
-NEWS_DATABASE_PATH = os.getenv("NEWS_DATABASE_PATH", str(BASE_DIR / "data" / "news.db"))
 
-# How many of the best-matching articles are shown and sent to the AI.
+
+def project_path(value):
+    """A path from .env, relative to the project folder (not to wherever the app was started)."""
+    path = Path(value)
+    return str(path if path.is_absolute() else BASE_DIR / path)
+
+
+DATABASE_PATH = project_path(os.getenv("DATABASE_PATH", "data/app.db"))
+NEWS_DATABASE_PATH = project_path(os.getenv("NEWS_DATABASE_PATH", "data/news.db"))
 
 # Background collector: seconds between requests to Kan, and whether it runs with the app.
 SCRAPE_DELAY_SECONDS = float(os.getenv("SCRAPE_DELAY_SECONDS", "15"))

@@ -113,6 +113,30 @@ class TestAccounts(AppTestCase):
         self.client.post("/logout", data={"csrf": self.csrf("/search")})
         self.assertEqual(self.client.get("/search").status_code, 302)
 
+    def test_too_many_wrong_logins_lock_the_username_for_a_while(self):
+        self.register()
+        for _ in range(5):
+            self.assertEqual(self.login(password="wrong-password").status_code, 401)
+        response = self.login()  # even the right password is refused now
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("יותר מדי ניסיונות כניסה שגויים", response.get_data(as_text=True))
+
+    def test_a_good_login_clears_earlier_mistakes(self):
+        self.register()
+        for _ in range(4):
+            self.login(password="wrong-password")
+        self.assertEqual(self.login().status_code, 302)
+        self.client.post("/logout", data={"csrf": self.csrf("/search")})
+        for _ in range(4):
+            self.login(password="wrong-password")
+        self.assertEqual(self.login().status_code, 302)  # the count started again
+
+    def test_form_code_with_hebrew_letters_is_refused_not_a_crash(self):
+        self.csrf("/register")  # the session gets a real code
+        response = self.client.post("/register", data={"csrf": "קוד", "username": "x", "password": "y"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("הטופס פג תוקף", response.get_data(as_text=True))
+
     def test_form_without_csrf_token_is_refused(self):
         response = self.client.post("/register", data={"username": "x", "password": "y"})
         self.assertEqual(response.status_code, 400)
@@ -156,6 +180,26 @@ class TestSearch(AppTestCase):
         run = self.store.start_run()
         self.store.finish_run(run, "blocked", 0, "HTTP 403")
         self.assertIn("לא הצלחנו להתחבר לאתרי החדשות", self.search().get_data(as_text=True))
+
+    def test_empty_archive_with_collector_off_says_so(self):
+        self.store.prune(days=-1)
+        self.app.config["COLLECTOR_ENABLED"] = False
+        self.assertIn("האיסוף האוטומטי כבוי", self.search().get_data(as_text=True))
+
+    def test_empty_archive_block_counts_even_if_another_site_failed_later(self):
+        self.store.prune(days=-1)
+        self.store.finish_run(self.store.start_run("kan"), "blocked", 0, "HTTP 403")
+        self.store.finish_run(self.store.start_run("ynet"), "error", 0, "bug")
+        self.assertIn("לא הצלחנו להתחבר לאתרי החדשות", self.search().get_data(as_text=True))
+
+    def test_unexpected_error_shows_a_hebrew_page(self):
+        self.app.config["SUMMARIZER_FACTORY"] = lambda: 1 / 0  # a bug that nobody expected
+        self.app.config["PROPAGATE_EXCEPTIONS"] = False
+        response = self.search("ספורט")
+        self.assertEqual(response.status_code, 500)
+        html = response.get_data(as_text=True)
+        self.assertIn("משהו השתבש", html)
+        self.assertNotIn("Internal Server Error", html)
 
     def test_block_with_saved_articles_shows_warning_but_still_works(self):
         run = self.store.start_run()

@@ -14,6 +14,8 @@ Run:  .venv\\Scripts\\python.exe app.py   then open http://127.0.0.1:5000
 import logging
 import re
 import secrets
+import threading
+import time
 from datetime import datetime
 from functools import wraps
 from zoneinfo import ZoneInfo
@@ -31,6 +33,10 @@ from summarizer import CATEGORY_FOCUS, Summarizer, SummaryError
 log = logging.getLogger(__name__)
 
 MIN_PASSWORD_LENGTH = 8
+# Against guessing passwords: after this many wrong logins for one username from one address,
+# that username is locked for that address for a while.
+MAX_FAILED_LOGINS = 5
+LOGIN_LOCK_SECONDS = 15 * 60
 MAX_TOPIC_LENGTH = 200
 ISRAEL = ZoneInfo("Asia/Jerusalem")
 
@@ -59,6 +65,7 @@ def create_app(overrides=None):
         log.warning("SECRET_KEY is missing in .env; using a temporary one.")
         app.config["SECRET_KEY"] = secrets.token_hex(32)
 
+    app.config["LOGIN_GUARD"] = LoginGuard()
     db.init_db(app.config["DATABASE_PATH"])
     app.config["NEWS_STORE"] = NewsStore(app.config["NEWS_DATABASE_PATH"])
     if app.config["COLLECTOR_ENABLED"] and not app.config.get("TESTING"):
@@ -68,6 +75,32 @@ def create_app(overrides=None):
 
 
 # ---------- helpers ----------
+
+
+class LoginGuard:
+    """Remembers recent wrong logins (in memory: a restart clears it, which is fine for this app)."""
+
+    def __init__(self, limit=MAX_FAILED_LOGINS, window=LOGIN_LOCK_SECONDS):
+        self.limit, self.window = limit, window
+        self.failures = {}  # (address, username) -> times of recent wrong logins
+        self.lock = threading.Lock()
+
+    def _recent(self, key, now):
+        times = [t for t in self.failures.get(key, []) if now - t < self.window]
+        self.failures[key] = times
+        return times
+
+    def is_locked(self, key):
+        with self.lock:
+            return len(self._recent(key, time.monotonic())) >= self.limit
+
+    def failed(self, key):
+        with self.lock:
+            self._recent(key, time.monotonic()).append(time.monotonic())
+
+    def succeeded(self, key):
+        with self.lock:
+            self.failures.pop(key, None)
 
 def login_required(view):
     """Send visitors who are not logged in to the login page."""
@@ -89,7 +122,8 @@ def csrf_token():
 
 def check_csrf():
     sent = request.form.get("csrf", "")
-    if not sent or not secrets.compare_digest(sent, session.get("csrf", "")):
+    # Compared as bytes: a code with non-English letters must be refused, not crash the page.
+    if not sent or not secrets.compare_digest(sent.encode(), session.get("csrf", "").encode()):
         abort(400)
 
 
@@ -165,7 +199,11 @@ def run_search(app, topic):
     result = {"articles": [], "summary": None, "error": None, "mode": "question", "category_name": None}
     status = store.status()
     if status["article_count"] == 0:
-        if status["last_status"] == "blocked":
+        blocked = [s for s in status["blocked_sources"] if s in app.config["SCRAPER_FACTORIES"]]
+        if not app.config["COLLECTOR_ENABLED"]:
+            result["error"] = ("מאגר הכתבות ריק, והאיסוף האוטומטי כבוי. "
+                               "כדי להפעיל אותו, יש לשנות את COLLECTOR_ENABLED ל-true בקובץ .env.")
+        elif blocked:
             result["error"] = ("לא הצלחנו להתחבר לאתרי החדשות, ומאגר הכתבות עדיין ריק. "
                                "האפליקציה תנסה שוב אוטומטית בעוד זמן מה.")
         else:
@@ -249,6 +287,13 @@ def register_routes(app):
         back_url = url_for(pages.get(request.path, "index"))
         return render_template("bad_request.html", back_url=back_url), 400
 
+    @app.errorhandler(500)
+    def server_error(error):
+        # Any unexpected failure: a clear Hebrew page instead of "Internal Server Error".
+        # The technical details go to the server log only.
+        log.error("Unexpected error on %s: %r", request.path, getattr(error, "original_exception", error))
+        return render_template("server_error.html"), 500
+
     @app.route("/")
     def index():
         return redirect(url_for("search" if "user_id" in session else "login"))
@@ -282,11 +327,18 @@ def register_routes(app):
         if request.method == "POST":
             check_csrf()
             username = request.form.get("username", "").strip()
+            guard = app.config["LOGIN_GUARD"]
+            key = (request.remote_addr, username.lower())
+            if guard.is_locked(key):
+                flash(f"יותר מדי ניסיונות כניסה שגויים. נסו שוב בעוד {LOGIN_LOCK_SECONDS // 60} דקות.", "error")
+                return render_template("login.html", username=username), 429
             user_id = db.check_login(app.config["DATABASE_PATH"], username, request.form.get("password", ""))
             if user_id is None:
+                guard.failed(key)
                 # Same message for unknown user and wrong password, so attackers can't guess usernames.
                 flash("שם משתמש או סיסמה שגויים.", "error")
                 return render_template("login.html", username=username), 401
+            guard.succeeded(key)
             session.clear()  # start a fresh session after login
             session["user_id"] = user_id
             session["username"] = db.get_username(app.config["DATABASE_PATH"], user_id)

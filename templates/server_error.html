@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}משהו השתבש · תקציר חדשות{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>משהו השתבש</h1>
+  <p>אירעה תקלה לא צפויה, והבקשה לא הושלמה. הפרטים נרשמו אצלנו.</p>
+  <p>נסו שוב בעוד רגע. אם התקלה חוזרת, נסו לנסח את החיפוש אחרת.</p>
+  <p><a href="{{ url_for('index') }}">חזרה לדף הראשי</a></p>
+</section>
+{% endblock %}

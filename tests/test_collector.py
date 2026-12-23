@@ -83,6 +83,14 @@ class TestCollector(unittest.TestCase):
         Collector(self.store, scraper).run_once()
         self.assertEqual(self.store.status()["article_count"], 1)
 
+    def test_article_without_a_date_is_not_kept(self):
+        undated = art(url(1))
+        undated.published = ""
+        scraper = FakeScraper({"politic": "פוליטי"}, {"politic": [url(1)]}, {url(1): undated})
+        Collector(self.store, scraper).run_once()
+        self.assertEqual(self.store.status()["article_count"], 0)
+        self.assertTrue(self.store.is_known(url(1)))  # not downloaded again next round
+
     def test_takes_turns_between_sections_newest_first(self):
         scraper = FakeScraper(
             {"politic": "פוליטי", "sport": "ספורט"},

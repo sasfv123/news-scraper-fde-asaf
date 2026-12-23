@@ -6,7 +6,7 @@ Built through vibe coding: an AI assistant wrote the code; the planning, decisio
 
 ## What it does
 
-- **Accounts:** register, log in, log out. Only logged-in users can search. Passwords are stored only as salted hashes, never as plain text.
+- **Accounts:** register, log in, log out. Only logged-in users can search. Passwords are stored only as salted hashes, never as plain text. After 5 wrong passwords in a row, that username is locked for 15 minutes from that computer.
 - **Web scraping:** background collectors (one per site, working at the same time) scrape the web pages of Kan News, ynet, Israel Hayom and Maariv (no RSS, no news API) and keep a local archive of the last 7 days: title, subtitle, category, authors, date, image and full text of each article.
 - **Two kinds of search:**
   - **A section name** (for example *ביטחון*, *ספורט*, *כלכלה*): the AI picks the 5 most recent and interesting articles of that section and summarizes them into one briefing.
@@ -14,7 +14,7 @@ Built through vibe coding: an AI assistant wrote the code; the planning, decisio
 - **Kan first:** Kan articles are chosen first; the other sites fill the places left, never with two articles about the same event, and when another site reports the same event as Kan, Kan's article is used.
 - **AI summary:** Google Gemini writes one continuous summary based **only** on the chosen articles, followed by a short analysis that is clearly marked as an assessment, not fact. A second AI check compares the summary with the articles and fixes changes of meaning (when a strong model is free; otherwise the page says the summary was not double-checked).
 - **Results:** the summary, the assessment, and only the summarized articles, each with its site, section, date, authors, subtitle and a link to the original.
-- **Clear failure messages:** nothing found, the news site cannot be reached, the archive is still being built, or the AI service failed (the articles are still shown).
+- **Clear failure messages:** nothing found, the news site cannot be reached, the archive is still being built, or the AI service failed (the articles are still shown). An unexpected error shows a short Hebrew page instead of a technical one.
 
 ## Install and run from scratch
 
@@ -27,7 +27,7 @@ git clone https://github.com/sasfv123/news-scraper-fde-asaf.git
 cd news-scraper-fde-asaf
 ```
 
-(Or download the repository as a ZIP from GitHub and unzip it.)
+(Or download the repository as a ZIP from GitHub and unzip it.) The repository is private: you need an invitation from its owner to see it.
 
 ### 2. Create a virtual environment and install the packages
 
@@ -112,7 +112,7 @@ All settings are in `.env` (see `.env.example`):
 | `SCRAPE_DELAY_SECONDS` | `15` | Pause between requests to a news site |
 | `NEWS_SOURCES` | `kan,ynet,israelhayom,maariv` | News sites to collect from (Kan is the main source) |
 | `COLLECTOR_ENABLED` | `true` | Run the background collectors with the app |
-| `DATABASE_PATH`, `NEWS_DATABASE_PATH` | `data/app.db`, `data/news.db` | Where the user database and the article archive are stored |
+| `DATABASE_PATH`, `NEWS_DATABASE_PATH` | `data/app.db`, `data/news.db` | Where the user database and the article archive are stored (a relative path is read from the project folder) |
 
 ## Project structure
 
@@ -136,4 +136,4 @@ Kan News is the main source: its `robots.txt` allows its news pages and its term
 
 ynet, Israel Hayom and Maariv were added later so the archive fills faster when Kan blocks for hours. Their `robots.txt` files allow these pages, but **their terms of use forbid crawlers and scraping**. This was a deliberate decision for personal use; you can turn any site off, for example `NEWS_SOURCES=kan` for Kan only. Every collector stops and waits as soon as its site refuses (an error code or a bot-protection page); none tries to get around any protection. N12 was tried too, but its bot protection blocked the collector, so it was removed.
 
-Both collectors identify themselves, request slowly, stop when the site refuses, and never try to get around any protection. The article archive stays on your own computer and is never published; the app shows summaries and links back to the original articles.
+All collectors identify themselves, request slowly, stop when the site refuses, and never try to get around any protection. The article archive stays on your own computer and is never published; the app shows summaries and links back to the original articles.

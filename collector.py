@@ -87,7 +87,10 @@ class Collector:
                 self.store.mark_skipped(url, "no text")
                 continue
             published = to_utc_iso(article.published)
-            if published and published < cutoff:
+            if not published:  # without a date we can't tell if it is new, so it is not kept
+                self.store.mark_skipped(url, "no date")
+                continue
+            if published < cutoff:
                 self.store.mark_skipped(url, "older than archive")
                 continue
             # The section's name as shown in the site's menu is the most reliable category name.

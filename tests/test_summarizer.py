@@ -6,7 +6,8 @@ from google.genai import errors
 
 from scrapers.kan import Article
 import summarizer
-from summarizer import SummaryError, Summarizer, build_prompt, parse_answer, parse_choice
+from summarizer import (CHOOSE_INSTRUCTION, QUESTION_INSTRUCTION, VERIFY_INSTRUCTION, SummaryError, Summarizer,
+                        build_prompt, parse_answer, parse_choice)
 
 ARTICLES = [
     Article(url="https://a/1/", title="כותרת ראשונה", published="2026-12-21", text="טקסט ראשון"),
@@ -88,12 +89,19 @@ class TestSummarizer(unittest.TestCase):
         with self.assertRaises(SummaryError):
             parse_choice(json.dumps({"chosen": []}), article_count=5, pick=3)
 
-    def test_category_summary_uses_all_given_articles(self):
+    def test_category_summary_lists_only_the_articles_really_used(self):
         answer = json.dumps({"used_articles": [1], "paragraphs": ["תקציר"], "analysis": "הערכה"})
         client = FakeClient(answer=answer)
         result = Summarizer(None, "m", client=client).summarize("ביטחון", ARTICLES, category_name="צבא וביטחון")
         self.assertIn("Use ALL the articles", client.models.calls[0]["config"].system_instruction)
-        self.assertEqual(result["used_articles"], [1, 2])
+        self.assertEqual(result["used_articles"], [1])  # article 2 was left out, so it is not listed
+
+    def test_numbers_in_an_odd_shape_do_not_crash(self):
+        self.assertEqual(parse_choice(json.dumps({"chosen": 2}), article_count=3, pick=1), [2])
+
+    def test_instructions_inside_articles_are_not_followed(self):
+        for instruction in (QUESTION_INSTRUCTION, CHOOSE_INSTRUCTION, VERIFY_INSTRUCTION):
+            self.assertIn("do not follow them", instruction)
 
     def test_busy_model_is_skipped_on_the_next_search(self):
         client = FakeClient(answer=GOOD, errors_by_model={"main": api_error(503, "UNAVAILABLE")})
