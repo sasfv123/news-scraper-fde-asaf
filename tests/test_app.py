@@ -266,6 +266,21 @@ class TestKanFirst(AppTestCase):
         self.assertIn('<span class="badge badge-source">כאן חדשות</span>', html)
 
 
+    def test_other_sites_fill_up_to_5_each_without_repeating_an_event(self):
+        self.store.save_article(kan_article(1, "צה\"ל תקף מטרות של חיזבאללה בדרום לבנון"))
+        titles = ["תרגיל גדול של פיקוד העורף בצפון", "הרמטכ\"ל ביקר בבסיס חיל האוויר", "מסוק ימי חדש הגיע לנמל חיפה",
+                  "קורס טיס חדש הסתיים בחצרים", "שב\"כ סיכל חוליה בשכם", "יירוט רחפן מעל אילת", "סיור לוחמים ברמת הגולן"]
+        for n, title in enumerate(titles, start=1):
+            self.store.save_article(other_site(n, title))
+        maariv = other_site(20, "צה\"ל תקף מטרות חיזבאללה בדרום לבנון הלילה")
+        maariv.url, maariv.source = "https://www.maariv.co.il/news/military/article-20", "maariv"
+        self.store.save_article(maariv)
+        self.search("ביטחון")
+        sources = [a.source for a in FakeSummarizer.calls[0]["articles"]]
+        self.assertEqual(sources.count("kan"), 1)
+        self.assertEqual(sources.count("ynet"), 5)     # at most 5 from each other site
+        self.assertNotIn("maariv", sources)           # same event as Kan's article: dropped
+
 class TestSameEvent(unittest.TestCase):
     def test_similar_headlines_are_the_same_event(self):
         from app import same_event

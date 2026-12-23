@@ -2,11 +2,11 @@
 
 Flow of a search:
   (in the background, collector.py keeps data/news.db filled with the last 7 days of news from
-   Kan, the main source, and ynet, which fills gaps)
+   Kan, the main source, and ynet, Israel Hayom and Maariv, which fill gaps)
   user types a topic name ("ביטחון") -> the section's newest articles, Kan first -> Gemini picks 5
-      (Kan first; ynet only to fill gaps) and summarizes them
+      (Kan first; the other sites only to fill the places left, never two on the same event)
   user types a free question -> articles containing all its keywords, Kan first -> the best 4 are summarized
-  In both modes a ynet article about the same event as a Kan article is dropped: Kan's is kept.
+  In both modes an article about the same event as one already kept is dropped (Kan's is kept).
   -> page shows one continuous summary, a short "assessment only" analysis, and the summarized articles.
 
 Run:  .venv\\Scripts\\python.exe app.py   then open http://127.0.0.1:5000
@@ -108,7 +108,7 @@ QUESTION_ARTICLES = 4     # free question: summarize the 4 best articles with al
 QUESTION_CANDIDATES = 20  # ...looked for among this many matches (Kan first)
 CATEGORY_ARTICLES = 5     # category: the AI picks 5 articles (from their titles)...
 PRIMARY_CANDIDATES = 20   # ...out of the section's 20 newest Kan articles
-OTHER_CANDIDATES = 10     # ...and 10 newest from other sites (used only to fill gaps)
+OTHER_PER_SITE = 5        # ...and the 5 newest of each other site (used only to fill gaps)
 
 
 def to_article(row):
@@ -178,8 +178,13 @@ def run_search(app, topic):
         # the AI chooses the most interesting ones.
         newest = store.latest_in_category(category, limit=200)
         primary = [r for r in newest if (r.get("source") or PRIMARY_SOURCE) == PRIMARY_SOURCE]
-        others = [r for r in newest if (r.get("source") or PRIMARY_SOURCE) != PRIMARY_SOURCE]
-        rows = drop_same_event(primary[:PRIMARY_CANDIDATES] + others[:OTHER_CANDIDATES])
+        others, per_site = [], {}
+        for r in newest:  # newest first, at most OTHER_PER_SITE from each other site
+            source = r.get("source") or PRIMARY_SOURCE
+            if source != PRIMARY_SOURCE and per_site.get(source, 0) < OTHER_PER_SITE:
+                per_site[source] = per_site.get(source, 0) + 1
+                others.append(r)
+        rows = drop_same_event(primary[:PRIMARY_CANDIDATES] + others)
         name = (rows[0]["category_name"] if rows else "") or category_label(category)
         result.update(mode="category", category_name=name)
         if not rows:
@@ -231,7 +236,10 @@ def register_routes(app):
     def archive_status():
         if "user_id" not in session:
             return {}
-        return {"archive": app.config["NEWS_STORE"].status(), "archive_days": ARCHIVE_DAYS}
+        status = app.config["NEWS_STORE"].status()
+        # Warn only about sites that are still collected (a site that was turned off may have an old block).
+        status["blocked_sources"] = [s for s in status["blocked_sources"] if s in app.config["SCRAPER_FACTORIES"]]
+        return {"archive": status, "archive_days": ARCHIVE_DAYS}
 
     @app.route("/")
     def index():

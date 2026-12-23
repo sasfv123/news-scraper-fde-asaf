@@ -38,12 +38,13 @@ ACCURACY_RULES = """Accuracy rules (the most important part):
 - Do not mix up people: keep who said what and who did what exactly as in the article.
 - If something is unclear in the article, leave it out rather than guess."""
 
-# The user's rule: Kan is the main source; other sites (ynet) only fill gaps, and on the same event
-# Kan's article wins.
+# The user's rule: Kan is the main source; the other sites only fill gaps, never two articles on the
+# same event, and on the same event Kan's article wins.
 SOURCE_RULES = """Sources:
 - Each article shows its news site. "כאן חדשות" (Kan News) is the main source.
 - If an article from another site reports the same event as a Kan article, use only the Kan article,
-  and do not list the other article's number."""
+  and do not list the other article's number.
+- If two articles from other sites report the same event, use only one of them."""
 
 OUTPUT_RULES = """Writing:
 - Write in Hebrew, in neutral, simple and readable language.
@@ -96,9 +97,9 @@ Choose the {pick} most recent and most interesting ones: prefer important, subst
 items, prefer newer articles, and avoid choosing two articles about the same event.
 Choose ONLY from the numbered list.
 Each article shows its news site. "כאן חדשות" (Kan News) is the main source: choose Kan articles first.
-Choose an article from another site only to fill places when Kan does not have {pick} substantial
-articles, or for an important event that no Kan article reports. If an article from another site is
-about the same event as a Kan article, always choose the Kan article.
+Then fill the places left from the other sites. Never choose two articles about the same event or
+topic, from any site; if an article from another site is about the same event as a Kan article,
+always choose the Kan article.
 {focus}
 
 Answer with JSON only: {"chosen": [the {pick} article numbers, most important first]}"""

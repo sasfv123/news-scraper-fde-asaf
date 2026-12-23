@@ -313,6 +313,7 @@ class TestSources(unittest.TestCase):
         self.assertIn("[2] כאן חדשות |", prompt)
         self.assertIn("choose Kan articles first", CHOOSE_INSTRUCTION)
         self.assertIn("use only the Kan article", QUESTION_INSTRUCTION)
+        self.assertIn("Never choose two articles about the same event", CHOOSE_INSTRUCTION)
 
 if __name__ == "__main__":
     unittest.main()
