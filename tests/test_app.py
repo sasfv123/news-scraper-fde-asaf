@@ -116,6 +116,10 @@ class TestAccounts(AppTestCase):
     def test_form_without_csrf_token_is_refused(self):
         response = self.client.post("/register", data={"username": "x", "password": "y"})
         self.assertEqual(response.status_code, 400)
+        html = response.get_data(as_text=True)
+        self.assertIn("הטופס פג תוקף", html)          # explained in Hebrew, not "Bad Request"
+        self.assertIn('href="/register"', html)       # with a link back to the same form
+        self.assertNotIn("Bad Request", html)
 
 
 class TestSearch(AppTestCase):

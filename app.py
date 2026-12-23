@@ -241,6 +241,14 @@ def register_routes(app):
         status["blocked_sources"] = [s for s in status["blocked_sources"] if s in app.config["SCRAPER_FACTORIES"]]
         return {"archive": status, "archive_days": ARCHIVE_DAYS}
 
+    @app.errorhandler(400)
+    def bad_request(error):
+        # Mostly a form whose hidden CSRF code no longer matches (the page was open a long time, or the
+        # app restarted). Explain in Hebrew instead of Flask's English "Bad Request" page.
+        pages = {"/login": "login", "/register": "register", "/search": "search"}
+        back_url = url_for(pages.get(request.path, "index"))
+        return render_template("bad_request.html", back_url=back_url), 400
+
     @app.route("/")
     def index():
         return redirect(url_for("search" if "user_id" in session else "login"))
