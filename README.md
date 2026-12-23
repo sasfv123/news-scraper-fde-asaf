@@ -23,8 +23,8 @@ You need **Python 3.11 or newer** and an internet connection. Everything used is
 ### 1. Get the code
 
 ```bash
-git clone <this-repository-url>
-cd <repository-folder>
+git clone https://github.com/sasfv123/news-scraper-fde-asaf.git
+cd news-scraper-fde-asaf
 ```
 
 (Or download the repository as a ZIP from GitHub and unzip it.)
